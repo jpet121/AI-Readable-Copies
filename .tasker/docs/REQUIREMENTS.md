@@ -7,6 +7,7 @@ Exclude native aesthetic round-tripping, hosted conversion/inference, ingestion 
 Use the approved matrix and ordinary positive samples from PDF, Word, Excel, and PowerPoint. Produce useful Markdown-led results satisfying applicable content checks. Compare actual input/output for every family. Keep negative cases separate; never substitute error reports for positive capability.
 
 ## R-002 / AC-002 — Keep conversion local
+Use the approved local storage boundary; require actual owner authorization for each exact synced root. Block conversion-runtime networking after dependency setup. Exercise conversion, OCR, assets, indexing, and every trigger with ordinary configuration. Inspect success, interruption, recovery, intermediates, caches, content logs/state, and failed remnants. Keep app-controlled document content inside the boundary; verify absence of cloud fallback. Treat unrelated OS/sync configuration as external setup; exempt content-free binaries/logs from the content boundary.
 
 ## R-003 / AC-003 — Preserve originals
 Compare original bytes, hashes, locations, and accessibility after success, failure, and retry. Leave them unchanged. Never delete originals through derivative cleanup.
