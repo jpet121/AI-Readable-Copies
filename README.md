@@ -32,7 +32,7 @@ Treat permission as a bounded attempt, never guaranteed throughput.
 Inspect uncertain text, tables, diagrams, and recorded workbook caches against original sources.
 Expect no fresh spreadsheet recalculation or guaranteed lossless conversion.
 
-Read [agent operation](.tasker/TASKER.md), [advanced commands](.tasker/README.md),
+Read [agent operation and advanced commands](.tasker/TASKER.md),
 [requirements](.tasker/docs/REQUIREMENTS.md), and [verification](.tasker/docs/VERIFICATION.md).
 Retain native Debian execution and representative-file acceptance as unverified until actually performed.
 

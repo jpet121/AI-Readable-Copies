@@ -2,7 +2,7 @@
 
 Enter through visible START_HERE.md and the native Convert launcher.
 Keep originals in visible Input and read useful results in visible Output.
-Read TASKER.md for agent operation, README.md for the program overview, and AGENTS.md for its entry route.
+Read TASKER.md for agent operation and advanced commands, outer README.md for setup, and AGENTS.md for its entry route.
 Use REQUIREMENTS.md for complete current R/AC duties and OPERATING_PROFILE.md for settled choices and scoped amendments.
 Use SETUP.md after transfer and RECOVERY.md for interruptions, edits, consent, and old evidence.
 Keep build/human-history as managed runtime history rather than an operating manual.

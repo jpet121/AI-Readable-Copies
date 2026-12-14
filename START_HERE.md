@@ -35,5 +35,5 @@ Ask the agent: “Read .tasker/TASKER.md. Convert new or changed Input files, pr
 Require actual owner permission for large sources or conflict replacement. Require preparation before substantive content work.
 
 Keep Input, Output, Convert.cmd, Convert.sh, and this guide visible. Find technical tools and history inside hidden .tasker.
-Read [.tasker/README.md](.tasker/README.md) for advanced commands and setup.
+Read [.tasker/TASKER.md](.tasker/TASKER.md) for advanced commands and [.tasker/docs/SETUP.md](.tasker/docs/SETUP.md) for setup.
 Use Convert.sh after recreating dependencies on Unix. Retain native Debian verification as unperformed.

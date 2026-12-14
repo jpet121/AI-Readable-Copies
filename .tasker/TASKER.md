@@ -15,6 +15,25 @@ Obtain actual owner permission before required large-source reading/import. Neve
 Use the interactive owner button for its exact size/version and bounded-attempt prompt.
 Report partial or historical display output accurately; distinguish it from readiness for substantive content use.
 
+## Run advanced commands
+
+Run from the outer folder after setup:
+
+```powershell
+py -3.12 -B .tasker/scripts/launch.py engine init --name my-project
+py -3.12 -B .tasker/scripts/launch.py engine prepare --activity my-project
+py -3.12 -B .tasker/scripts/launch.py engine status --activity my-project
+```
+
+Use python3 instead of py -3.12 on Unix after native setup.
+Place advanced originals in init's returned originals directory; keep outer Input/Output for ordinary conversion.
+Treat status as last-known evidence. Interpret exit ten as attention-needed and twenty as invalid operation or setup.
+Use launch.py ready --activity my-project -- followed by explicit consumer arguments.
+Require consumers to use COPIES_TASK_CONTEXT and COPIES_PINNED_INDEX; expect no consumer launch when preparation remains non-ready.
+Use modes for before-task/watch/schedule settings; run enabled watch/schedule commands in the foreground without an automatic service.
+Read launch.py engine --help and each subcommand's --help for exact arguments.
+Run synthetic checks through runtime.json's verified interpreter; keep test fixtures with their tests.
+
 ## Gate substantive content work
 
 1. Identify the requested internal activity and source scope. Preserve existing activity names and stored generations.
