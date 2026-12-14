@@ -1,0 +1,16 @@
+/Input/
+/Output/
+/.tasker/activities/
+/.tasker/.runtime/
+/.tasker/build/
+/.tasker/runtime.json
+/.tasker/.location-policy.json
+/.tasker/.venv/
+/.tasker/models/
+/.tasker/tools/
+__pycache__/
+*.py[cod]
+*.log
+DBG-*.json
+.pytest_cache/
+.ruff_cache/
