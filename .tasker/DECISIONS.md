@@ -21,7 +21,7 @@ Establish current readiness separately before new substantive content work.
 
 ## D-HUM-001 / D-HUM-002 / D-HUM-003 — Keep ordinary conversion simple
 
-Keep Input, Output, Convert.cmd, Convert.sh, and START_HERE.md visible.
+Keep Input, Output, Convert and Clean Batch launchers, and START_HERE.md visible.
 Hide technical storage inside .tasker. Treat hiding as presentation rather than security.
 Support PDF, DOCX, XLSX, and PPTX through the same ordinary route.
 Preserve true extensions and separate same-stem outputs across formats.
@@ -45,18 +45,21 @@ Revoke consent after observed source changes/removal. Preserve non-ready attenti
 Retain original assertions and complete source acceptance obligations.
 Preserve original operating sources and earlier evidence through genuine history references.
 
-## D-MAINT-004 — Finish strict targets without waivers
+## D-MAINT-004 — Keep the source distribution portable
 
-Apply the owner's 2026-12-13 instruction to finish helpers, duplicates, and depth while preserving books and functionality.
-Remove unnecessary code and files. Reject padding, fabricated reuse, hidden duplicate archives, and weakened assertions.
-Keep maintained source directories within three edges and operating prompts/docs within 120 lines and 20 words per sentence.
-Keep functions within 40 lines, nesting three, and complexity eight. Inline short internal operations lacking three actual uses.
-Install genuine machine prerequisites outside the portable artifact through verified setup and explicit dependency records.
-Preserve existing immutable versions and independent user files; inspect embedded payloads as well as ordinary files.
-Keep one genuine immutable record per version under the owner's delegated history decision.
-Remove redundant physical files and repeated internal objects. Disclose recoverable history bytes beside editable current files.
-Claim no zero-duplicate-byte result from a zero-duplicate-file audit.
-Apply the owner's delegated source/artifact boundary; inventory books and runtime/history separately without rewriting their established storage.
-Retain independent book images and their original path graph. Claim no whole-folder depth-three or all-payload zero-duplicate result.
-Require fresh source-grounded red-team review and repair before replacing the working build.
-Keep native Debian, actual huge-file throughput, representative fidelity, and intended-person acceptance separate from synthetic cleanup evidence.
+Keep installed dependencies, runtime settings, working documents, and private maintenance history outside Git.
+Preserve original test assertions and distinguish synthetic checks from representative document testing.
+Keep source directories within three levels and operating guides within 120 lines.
+Keep functions within 40 lines, nesting within three levels, and complexity within eight.
+
+## D-DATA-001 — Treat conversion batches as temporary
+
+Preserve unfinished work until the owner explicitly authorizes cleanup.
+Keep exported media outside the app. Never clean a batch automatically.
+
+## D-DATA-002 — Clean only a completed batch
+
+Require empty or absent Input and Output folders and explicit confirmation.
+Refuse cleanup during active conversion, enabled watching, or unfinished output publication.
+Clear only ordinary batch data. Preserve tools, models, unrelated activities, and external media.
+Keep a cleanup receipt and block conversion until interrupted cleanup finishes.

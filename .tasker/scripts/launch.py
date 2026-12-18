@@ -21,7 +21,7 @@ def launch(arguments):
         settings = validated_runtime_settings()
         mode = next(iter(arguments), 'convert')
         targets = {'engine': PROGRAM / 'copies.py', 'convert': PROGRAM / 'scripts/human_folders.py',
-            'ready': PROGRAM / 'scripts/with_ready.py'}
+            'ready': PROGRAM / 'scripts/with_ready.py', 'clean': PROGRAM / 'scripts/clean_batch.py'}
         target = targets.get(mode, targets['convert'])
         if not target.is_file():
             raise NonReady('Restore the missing program file: ' + target.name)

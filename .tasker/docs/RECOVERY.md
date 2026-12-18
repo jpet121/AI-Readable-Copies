@@ -23,3 +23,10 @@ Keep root Input and Output at their visible original locations.
 Keep managed human-history files under .tasker/build/human-history for current recovery.
 Treat old source paths, test receipts, and extraction profiles as historical rather than newly verified readiness.
 Avoid resetting state, deleting originals/history, or mass-rewriting receipts to manufacture currentness.
+
+## Resume interrupted cleanup
+
+If Clean Batch stopped midway, keep Input and Output empty and rerun Clean Batch.
+Review the remaining files and confirm again. Conversion stays blocked until cleanup finishes.
+Do not delete the pending marker manually. Cleanup cannot restore files already removed.
+Find the latest completion receipt in `.tasker/.runtime/human/last-cleanup.json`.

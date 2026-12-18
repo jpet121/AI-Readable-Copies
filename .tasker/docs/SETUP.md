@@ -1,4 +1,8 @@
-# Set up a transferred copy
+# Install or transfer AI-Readable Copies
+
+For a fresh installation, extract the repository with its hidden .tasker directory and proceed to machine setup.
+
+## Transfer an existing installation
 
 Copy the complete outer folder, including hidden .tasker, Input, and Output.
 Keep each document's Markdown, images, notes, and workbook companions together.

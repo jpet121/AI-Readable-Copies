@@ -15,6 +15,13 @@ Obtain actual owner permission before required large-source reading/import. Neve
 Use the interactive owner button for its exact size/version and bounded-attempt prompt.
 Report partial or historical display output accurately; distinguish it from readiness for substantive content use.
 
+## Clean a completed batch
+
+Only the owner should empty Input and Output after saving the originals and exported folders elsewhere.
+Use Clean Batch.cmd interactively or run `py -3.12 -B .tasker/scripts/launch.py clean --preview`.
+Use `clean --confirm TOKEN` only with explicit owner authorization for that preview.
+Follow D-DATA-002 and [recovery](docs/RECOVERY.md) if interrupted.
+
 ## Run advanced commands
 
 Run from the outer folder after setup:

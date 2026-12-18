@@ -407,6 +407,8 @@ def process_inputs(root, *, interactive=False):
     root = Path(root)
     dirs(root)
     with run_lock(root):
+        require(not internal(root, '.runtime/human/cleanup.pending.json').exists(),
+                'Batch cleanup was interrupted. Run Clean Batch again before converting.')
         saved = state(root)
         recover_publication(root, saved)
         paths, problems = discover_inputs(root, saved)
@@ -429,6 +431,7 @@ def process_inputs(root, *, interactive=False):
                 "books_available": len(saved["books"]), "problems": problems})
         summary(root, saved, problems)
     print("\nFinished. Open Output. Conversion Summary.md lists your documents and any notes.", flush=True)
+    print('After saving this batch elsewhere and emptying Input and Output, use Clean Batch.cmd.', flush=True)
     return 10 if problems else 0
 
 

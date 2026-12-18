@@ -14,3 +14,7 @@ __pycache__/
 DBG-*.json
 .pytest_cache/
 .ruff_cache/
+.codex-detox-recovery-*/
+/.tasker/.installing
+/.venv/
+~$*

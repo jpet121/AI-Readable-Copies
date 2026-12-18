@@ -51,5 +51,5 @@ Keep meaningful extraction uncertainty non-ready; require genuine ordinary posit
 ## Preserve actual evidence limits
 Use eight synthetic files, two per family, plus source-derived adverse tests for construction evidence.
 Keep representative owner Office files, full semantic fidelity, matched usefulness, and intended-person validation as separate gates.
-Retain actual50GB throughput, native Debian, hardware power-loss behavior, and OS-wide containment as unverified unless directly tested.
-Keep known historical book fidelity notes and profiles; never silently reconvert or recertify them during layout maintenance.
+Retain actual 50 GB throughput, native Debian, hardware power-loss behavior, and OS-wide containment as unverified unless directly tested.
+Preserve active work during maintenance. Follow D-DATA-002 for explicit completed-batch cleanup.
