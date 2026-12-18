@@ -64,3 +64,11 @@ jobs:
               sys.exit(f"Unexpected skipped tests: {result.skipped}")
           sys.exit(not result.wasSuccessful())
           '@ | & $env:TEST_PYTHON -B -
+
+      - name: Convert and clean all eight samples through Windows launchers
+        shell: pwsh
+        env:
+          OMP_NUM_THREADS: "2"
+          OPENBLAS_NUM_THREADS: "1"
+        run: |
+          & $env:TEST_PYTHON -B .tasker/tests/windows_batch.py
