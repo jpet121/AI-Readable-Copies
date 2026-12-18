@@ -17,7 +17,7 @@ class RuntimeContracts(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.program = self.root / 'program'
         self.assets = self.root / 'assets'
         package = self.program / 'src/copies'

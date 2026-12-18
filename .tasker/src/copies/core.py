@@ -70,9 +70,10 @@ def config(activity):
 
 def profile(settings):
     import importlib.metadata as metadata
-    root = Path(__file__).resolve().parents[2]
+    package = Path(__file__).resolve().parent
+    root = package.parents[1]
     manifest = validated_runtime_settings()['model_root'] / 'MANIFEST.json'
-    modules = sorted(Path(__file__).parent.glob('*.py'))
+    modules = sorted(package.glob('*.py'))
     code = {path.relative_to(root).as_posix(): digest_file(path) for path in modules}
     code['copies.py'] = digest_file(root / 'copies.py')
     dependencies = ('docling', 'tiktoken', 'openpyxl', 'lxml', 'rapidocr',
