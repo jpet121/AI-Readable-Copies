@@ -23,6 +23,7 @@ class HumanFolders(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         human.dirs(self.root)
+        self.workspace = self.root
         self.counter = 0
 
     def stage_record(
@@ -35,7 +36,7 @@ class HumanFolders(unittest.TestCase):
     ):
         self.counter += 1
         stage = (
-            self.root / ".runtime" / "human" / "staging" / str(self.counter) / "book"
+            self.workspace / ".runtime" / "human" / "staging" / str(self.counter) / "book"
         )
         (stage / "Details").mkdir(parents=True)
         filename = label + ".md"
@@ -180,6 +181,17 @@ class HumanFolders(unittest.TestCase):
         self.assertTrue(human.export_matches(self.root, output, new))
 
     def test_recovery_after_archiving_old_folder_preserves_both_generations(self):
+        self.check_archive_recovery()
+
+    def test_installed_archive_recovery(self):
+        self.workspace = self.root / ".tasker"
+        marker = self.workspace / "scripts" / "human_folders.py"
+        marker.parent.mkdir(parents=True)
+        marker.touch()
+        human.dirs(self.root)
+        self.check_archive_recovery()
+
+    def check_archive_recovery(self):
         state = human.state(self.root)
         old_stage, old = self.stage_record(body="Old output\n")
         human.publish(self.root, state, old_stage, old)
@@ -198,7 +210,10 @@ class HumanFolders(unittest.TestCase):
                 human.publish(self.root, state, new_stage, new)
         persisted = human.state(self.root)
         self.assertIsNotNone(persisted["pending"])
-        archive = self.root / persisted["pending"]["archive"]
+        archive = self.workspace / persisted["pending"]["archive"]
+        self.assertEqual(
+            archive.parent, self.workspace / "build" / "human-history" / old["label"]
+        )
         self.assertTrue(human.export_matches(self.root, archive, old))
         self.assertTrue(new_stage.is_dir())
         human.recover_publication(self.root, persisted)

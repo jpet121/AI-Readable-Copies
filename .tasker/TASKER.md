@@ -43,4 +43,3 @@ Treat this guide as an agent-executed route, without global desktop interception
 
 Keep canonical source contracts and all original assertions. Checkpoint changes and verify affected actual behavior before reporting completion.
 Separate synthetic verification, genuine human validation, historical fidelity, native-platform coverage, and owner acceptance.
-Retain native Debian, actual 50GB throughput, representative Office acceptance, and measured usefulness as unverified until evidenced.

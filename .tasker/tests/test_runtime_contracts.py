@@ -2,6 +2,7 @@
 from pathlib import Path
 import json
 import os
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -84,3 +85,19 @@ class RuntimeContracts(unittest.TestCase):
         with self.assertRaisesRegex(store.NonReady, 'alias or unsupported reparse'):
             store.validated_runtime_settings()
         self.assertEqual(self.pointer.read_bytes(), before)
+
+    def test_foreign_runtime_guides_setup_without_starting_consumer(self):
+        self.value['asset_root'] = '/opt/assets' if os.name == 'nt' else r'C:\assets'
+        before = json.dumps(self.value).encode()
+        self.pointer.write_bytes(before)
+        with patch.object(sys, 'path', sys.path.copy()):
+            launch = runpy.run_path(str(ROOT / 'scripts/launch.py'))['launch']
+        with patch.dict(launch.__globals__, PROGRAM=self.program), patch.object(subprocess, 'run') as run:
+            for mode in ('convert', 'engine', 'ready', 'clean'):
+                with self.subTest(mode=mode), patch('builtins.print') as output:
+                    self.assertEqual(launch([mode]), 20)
+                    run.assert_not_called()
+                    self.assertEqual(self.pointer.read_bytes(), before)
+                    message = output.call_args.args[0]
+                    self.assertIn('Invalid installed runtime path', message)
+                    self.assertIn('.tasker/docs/SETUP.md', message)

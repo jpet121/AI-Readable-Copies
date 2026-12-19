@@ -20,12 +20,24 @@ Open the named folder and read the titled Markdown file or its numbered parts in
 Review **Conversion Notes.md** for missing content and compare uncertain text or diagrams with the original.
 For spreadsheets, inspect the relevant ranges in **Workbook Cells.jsonl**. The converter does not recalculate formulas.
 
+### Retry a partial conversion
+
+**Converted with notes** means you should check for omissions. Exit code 10 means the batch needs attention.
+Convert can reuse a partial export even after you fix setup. To retry without disturbing the original history:
+
+1. Extract a fresh app into another local folder. Keep the current app intact.
+2. Prepare the [setup command](.tasker/docs/SETUP.md). The default may reuse installed software.
+3. Add `--asset-root` and a quoted absolute path to a new, empty directory outside both apps. Run the command from the new app.
+4. Copy only the affected original into the new app’s empty `Input`. Run Convert and compare both summaries and notes.
+
+### Preserve edits
+
 Keep personal notes outside generated folders. Rename an edited folder before requesting a replacement.
 The new summary links to preserved summary edits. See [recovery](.tasker/docs/RECOVERY.md) for conflicts and interruptions.
 
 ## Large files
 
-Files over 50,000,000,000 bytes require your approval for that exact version.
+When prompted, approve only the exact file version shown.
 Check the size and limits before approving. A changed or removed version loses its approval when detected.
 Each run allows up to twelve processing passes per document, each lasting up to ten minutes.
 Copying and export can take additional time. Follow the summary if another run is needed.
@@ -42,4 +54,3 @@ Cleanup is optional. Skip it if you still need to resume the batch.
 If interrupted, run Clean Batch again before converting more files.
 
 On Unix, use `./Convert.sh` and `./"Clean Batch.sh"` after [native setup](.tasker/docs/SETUP.md).
-Full Debian conversion and recovery remain unverified.

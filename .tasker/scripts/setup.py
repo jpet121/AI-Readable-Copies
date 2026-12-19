@@ -30,6 +30,9 @@ def main():
     renderer = arguments.renderer.expanduser().resolve(strict=True)
     python = assets / ('.venv/Scripts/python.exe' if os.name == 'nt' else '.venv/bin/python')
     if not arguments.adopt:
+        if (assets / ".venv").exists() or (assets / "models").exists():
+            print("Warning: setup will update existing software or models in place. "
+                  "To preserve them, use --asset-root with a new directory.", file=sys.stderr, flush=True)
         assets.mkdir(parents=True, exist_ok=True)
         if not python.exists():
             venv.EnvBuilder(with_pip=True).create(assets / '.venv')

@@ -348,7 +348,7 @@ def origin_enabled(settings, origin):
 
 def observe_desired(activity, path, observed, expected_profile, deadline):
     """Merge one observation while its caller holds publication ownership."""
-    catalog = load_catalog(activity)
+    catalog = load_catalog(activity, preparing=True)
     old = catalog['sources'].get(sid(path), {})
     desired = {'sha256': observed['sha256'], 'profile': expected_profile, 'present': True}
     identity = (old.get('sha256'), old.get('profile'), old.get('present'))
@@ -566,7 +566,7 @@ def worker(activity, path, entry, deadline):
 def publish(activity, path, expected, stage, result, deadline=None):
     activity = Path(activity)
     with lock(activity / '.runtime/publication.lock', deadline=deadline):
-        catalog = load_catalog(activity)
+        catalog = load_catalog(activity, preparing=True)
         current = catalog['sources'].get(sid(path))
         if not current:
             return False
@@ -616,7 +616,7 @@ class Preparation:
             if not origin_enabled(settings, self.origin):
                 self.events.append({'source': path, 'status': 'disabled'})
                 return
-            latest = load_catalog(self.activity)['sources'].get(sid(path), {})
+            latest = load_catalog(self.activity, preparing=True)['sources'].get(sid(path), {})
             actual_revision = tuple(map(latest.get, REVISION_KEYS))
             expected_revision = tuple(map(entry.get, REVISION_KEYS))
             if actual_revision != expected_revision:
@@ -667,7 +667,7 @@ class Preparation:
             self.events.append({'source': path, 'status': event_status, 'reason': reason})
             expected = entry
             with lock(self.activity / '.runtime/publication.lock', deadline=self.deadline):
-                catalog = load_catalog(self.activity)
+                catalog = load_catalog(self.activity, preparing=True)
                 entry = catalog['sources'].get(sid(path))
                 if not all((expected, entry, not isinstance(exc, Busy))):
                     return
@@ -721,7 +721,7 @@ class Preparation:
         with lock(self.activity / '.runtime/publication.lock', deadline=self.deadline):
             if self.scope is None:
                 self.paths = sorted(set(self.paths) | set(discover(self.activity, self.deadline)))
-            catalog = load_catalog(self.activity)
+            catalog = load_catalog(self.activity, preparing=True)
             expected_profile = profile(config(self.activity))
             results, changes = self.selected_entries(catalog, expected_profile)
             candidates = catalog['sources'].values() if self.scope is None else ()

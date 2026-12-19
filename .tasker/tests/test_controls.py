@@ -197,5 +197,38 @@ class Controls(ControlFixture):
         )
 
 
+class Recovery(ControlFixture):
+    def test_initial_pointer_interrupted(self):
+        a = self.activity()
+        (a / "CURRENT.json").unlink()
+        result, code = core.prepare(a)
+        self.assertEqual(code, 0, result)
+        self.assertEqual(len(core.load_catalog(a)["sources"]), 1)
+
+    def check_refusal(self, a):
+        pointer = a / "CURRENT.json"
+        pointer.rename(a / "saved.json")
+        def snapshot():
+            return {p: p.read_bytes() for p in (a / "ai").rglob("*") if p.is_file()}
+        before = snapshot()
+        with self.assertRaises(store.NonReady):
+            core.prepare(a)
+        self.assertFalse(pointer.exists())
+        self.assertEqual(before, snapshot())
+
+    def test_populated_pointer_loss(self):
+        a = self.activity()
+        result, code = core.prepare(a)
+        self.assertEqual(code, 0, result)
+        self.check_refusal(a)
+        (a / "saved.json").rename(a / "CURRENT.json")
+        self.assertEqual(len(core.load_catalog(a)["sources"]), 1)
+
+    def test_corrupt_initial_index(self):
+        a = self.activity()
+        next((a / "ai/catalogs").glob("*/FILES.md")).write_text("damaged")
+        self.check_refusal(a)
+
+
 if __name__ == "__main__":
     unittest.main()

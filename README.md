@@ -1,14 +1,16 @@
 # AI-Readable Copies
 
-Convert PDFs, Word documents, Excel workbooks, and PowerPoint slides into Markdown on your computer.
+Convert PDFs, Word documents, Excel workbooks, and PowerPoint slides to Markdown locally.
 Each document gets its own folder with linked visuals, source references, and conversion notes.
-You can read the files yourself or give a local AI assistant access to selected results.
+Read the files yourself or share selected results with a local AI assistant.
 
 ## First run on Windows
 
 1. Clone this repository or extract the source ZIP into a local, nonsynced folder. Keep the hidden `.tasker` directory.
 2. Install Python 3.12 and LibreOffice.
 3. Open PowerShell in the project folder. Adjust the LibreOffice path if needed, then run the setup command.
+
+If you’re reinstalling, append `--asset-root` and the quoted absolute path of a new, empty folder outside the app. Keep the old folder until you verify the new installation.
 
 ```powershell
 py -3.12 -B .tasker/scripts/setup.py --renderer "C:/Program Files/LibreOffice/program/soffice.com"
@@ -23,6 +25,10 @@ See [setup and transfer](.tasker/docs/SETUP.md) for other installation options a
 2. Double-click **Convert.cmd**. The app creates `Output` and leaves your originals in place.
 3. Open **Output/Conversion Summary.md** to see which files finished and which need attention.
 4. Open a document folder and read its Markdown alongside **Conversion Notes.md**.
+
+Before replacing an input, save the original and its entire output folder.
+The link in Conversion Notes may break after a move or open a newer version.
+Compare the original’s SHA-256 hash with `source_sha256` in `Details/provenance.json` to confirm a match.
 
 | Source | What to check |
 | --- | --- |
@@ -45,7 +51,7 @@ See the [batch guide](START_HERE.md) for updates, large files, edited results, a
 ## For agents and contributors
 
 - [Agent workflow and command line](.tasker/TASKER.md) explains how to check readiness before using a conversion.
-- [Recovery](.tasker/docs/RECOVERY.md) covers interrupted work and conflicts.
+- [Recovery](.tasker/docs/RECOVERY.md) covers interrupted work and conflicts. If Read links fail in an archived summary, [find the saved document](.tasker/docs/RECOVERY.md#find-a-document-from-a-saved-summary).
 - [Requirements](.tasker/docs/REQUIREMENTS.md) and [verification](.tasker/docs/VERIFICATION.md) describe expected behavior and test coverage.
 
 [MIT license](LICENSE)

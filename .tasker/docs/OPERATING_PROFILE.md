@@ -14,9 +14,9 @@ Preserve exact addressed workbook cells, formulas, reference scope, formats, and
 Omit optional formula compression; keep unavailable dependencies and unsupported features explicit.
 
 ## Keep authorization and resources exact
-Ask for actual file-specific permission strictly above 50,000,000,000 decimal bytes before content reading/import.
+Ask for file-specific permission before reading or importing a source above the configured threshold.
 Permit exactly that boundary without a size prompt. Bind consent to the observed version; revoke it after observed changes/removal.
-Treat approval as a bounded attempt, never unlimited resources, unrelated permission, or guaranteed huge-file throughput.
+Approval covers only the specified file version and processing limits.
 Retain 600-second source and before-task budgets, one transient retry, and positive finite resource checks.
 Permit at most twelve native passes per document per button invocation; preserve checkpoints for another invocation.
 Keep copying/export time separate from native-pass budgets.
@@ -51,5 +51,4 @@ Keep meaningful extraction uncertainty non-ready; require genuine ordinary posit
 ## Preserve actual evidence limits
 Use eight synthetic files, two per family, plus source-derived adverse tests for construction evidence.
 Keep representative owner Office files, full semantic fidelity, matched usefulness, and intended-person validation as separate gates.
-Retain actual 50 GB throughput, native Debian, hardware power-loss behavior, and OS-wide containment as unverified unless directly tested.
 Preserve active work during maintenance. Follow D-DATA-002 for explicit completed-batch cleanup.

@@ -139,6 +139,7 @@ class CleanBatch(unittest.TestCase):
         self.assertEqual(keep.read_bytes(), b'Outside original')
 
     def test_interrupted_deletion_blocks_conversion_and_retry_finishes(self):
+        plan = clean.preview(self.root)
         original = clean.shutil.rmtree
         count = 0
         def fail_second(path):
@@ -153,9 +154,52 @@ class CleanBatch(unittest.TestCase):
         self.assertTrue(human.internal(self.root, clean.PENDING).exists())
         with self.assertRaisesRegex(NonReady, 'interrupted'):
             human.process_inputs(self.root)
-        clean.cleanup(self.root, ask=lambda _: 'CLEAN')
+        receipt = clean.cleanup(self.root, ask=lambda _: 'CLEAN')
         self.assertFalse(human.internal(self.root, clean.PENDING).exists())
         self.assertEqual(human.state(self.root)['books'], {})
+        self.assert_receipt_matches(receipt, plan)
+
+    def assert_receipt_matches(self, receipt, plan):
+        self.assertEqual(receipt['removed_targets'], plan['targets'])
+        self.assertEqual(receipt['files'], plan['files'])
+        self.assertEqual(receipt['bytes'], plan['bytes'])
+
+    def test_retry_after_receipt_write_failure_preserves_deleted_totals(self):
+        plan = clean.preview(self.root)
+        atomic = clean.atomic
+
+        def fail_receipt(path, data):
+            if path.name == 'last-cleanup.json':
+                raise OSError('receipt unavailable')
+            return atomic(path, data)
+
+        with patch.object(clean, 'atomic', fail_receipt), self.assertRaisesRegex(OSError, 'receipt unavailable'):
+            clean.cleanup(self.root, confirmation=plan['token'])
+        marker = human.internal(self.root, clean.PENDING)
+        self.assertTrue(marker.exists())
+        retry = clean.preview(self.root)
+        self.assertFalse(retry['targets'])
+        receipt = clean.cleanup(self.root, confirmation=retry['token'])
+        self.assert_receipt_matches(receipt, plan)
+        self.assertFalse(marker.exists())
+
+    def test_changed_remainder_uses_newly_confirmed_totals(self):
+        plan = clean.preview(self.root)
+        remaining = self.root / plan['targets'][1]
+        original = clean.shutil.rmtree
+
+        def interrupt(path):
+            if path == remaining:
+                raise OSError('Synthetic interruption')
+            original(path)
+
+        with patch.object(clean.shutil, 'rmtree', interrupt):
+            with self.assertRaisesRegex(OSError, 'Synthetic interruption'):
+                clean.cleanup(self.root, confirmation=plan['token'])
+        (remaining / 'new').write_bytes(b'New data')
+        fresh = clean.preview(self.root)
+        receipt = clean.cleanup(self.root, confirmation=fresh['token'])
+        self.assert_receipt_matches(receipt, fresh)
 
     def test_missing_public_directories_and_nothing_to_clean_are_supported(self):
         (self.root / 'Input').rmdir()

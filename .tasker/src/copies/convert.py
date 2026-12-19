@@ -367,6 +367,17 @@ def word_row(z, row, sink, number, relationships, numbering):
     release(row)
 
 
+def _finish_word_table(element, sink):
+    if any(parent.tag == tag('w', 'tbl') for parent in element.iterancestors()):
+        sink.event(
+            'Nested Word table', 'table-order', 'uncertain',
+            'Nested table is separately located; verify parent/child reading order against original',
+        )
+        element.clear()
+    else:
+        release(element)
+
+
 def word_records(z, sink):
     with z.open('word/document.xml') as stream:
         records = ET.iterparse(
@@ -385,14 +396,7 @@ def word_records(z, sink):
             if element.tag != tag('w', 'tbl'):
                 yield element
                 continue
-            if any(parent.tag == tag('w', 'tbl') for parent in element.iterancestors()):
-                sink.event(
-                    'Nested Word table', 'table-order', 'uncertain',
-                    'Nested table is separately located; verify parent/child reading order against original',
-                )
-                element.clear()
-            else:
-                release(element)
+            _finish_word_table(element, sink)
             yield element
 
 
@@ -509,16 +513,20 @@ def presentation_slides(z, sink):
         yield slide, tables, slide_relationships, visible_index, locator
 
 
+def _emit_slide_tables(tables, sink, locator):
+    for table_index, table in tables:
+        for row_index, row in enumerate(table.findall('./' + tag('a', 'tr')), 1):
+            values = [f'Column {index + 1}: {text(cell)}'
+                      for index, cell in enumerate(row.findall('./' + tag('a', 'tc')))]
+            sink.emit(
+                f'{locator} table {table_index} row {row_index}',
+                '\n'.join(values) + '\n', 'table_row')
+
+
 def presentation(z, sink):
     render_needed = []
     for slide, tables, slide_relationships, visible_index, locator in presentation_slides(z, sink):
-        for table_index, table in tables:
-            for row_index, row in enumerate(table.findall('./' + tag('a', 'tr')), 1):
-                values = [f'Column {index + 1}: {text(cell)}'
-                          for index, cell in enumerate(row.findall('./' + tag('a', 'tc')))]
-                sink.emit(
-                    f'{locator} table {table_index} row {row_index}',
-                    '\n'.join(values) + '\n', 'table_row')
+        _emit_slide_tables(tables, sink, locator)
         sink.emit(
             locator + ' images',
             extract_images(z, slide, sink, locator, slide_relationships), 'visual')
@@ -527,7 +535,8 @@ def presentation(z, sink):
         for relationship in internal_relationships(slide_relationships).values():
             if relationship['type'].endswith('/notesSlide'):
                 presentation_note(z, relationship['path'], sink, locator)
-            elif relationship['type'].endswith('/comments'):
+                continue
+            if relationship['type'].endswith('/comments'):
                 value = '\n'.join(xml(z, relationship['path']).itertext())
                 sink.emit(
                     locator + ' comments appendix',
@@ -599,8 +608,13 @@ def cell_formula(element, masters, locator, value, sink):
     }
 
 
-def worksheet_cells(stream, name, sink):
+def _hidden_cell(element, hidden_columns):
     from openpyxl.utils.cell import column_index_from_string
+    column = column_index_from_string(re.match(r'[A-Za-z]+', element.get('r')).group())
+    return element.getparent().get('hidden') in ('1', 'true') or any(lo <= column <= hi for lo, hi in hidden_columns)
+
+
+def worksheet_cells(stream, name, sink):
     hidden_columns = []
     labels = {
         tag('s', 'col'): ('columns', 'hidden-columns', 'Hidden column contents excluded by approved policy'),
@@ -610,8 +624,7 @@ def worksheet_cells(stream, name, sink):
                            resolve_entities=False, no_network=True)
     for _, element in records:
         if element.tag == tag('s', 'c'):
-            column = column_index_from_string(re.match(r'[A-Za-z]+', element.get('r')).group())
-            if element.getparent().get('hidden') in ('1', 'true') or any(lo <= column <= hi for lo, hi in hidden_columns):
+            if _hidden_cell(element, hidden_columns):
                 release(element)
                 continue
             yield element
@@ -629,19 +642,24 @@ def worksheet_cells(stream, name, sink):
         release(element)
 
 
+def _recorded_value(element, database):
+    kind = element.get('t', 'n')
+    stored = element.find('./' + tag('s', 'v'))
+    value = stored.text if stored is not None else None
+    if kind == 's' and value is not None:
+        found = database.execute('SELECT value FROM strings WHERE id=?', (int(value),)).fetchone()
+        value = found[0] if found else None
+    elif kind == 'inlineStr':
+        value = ''.join(element.find('./' + tag('s', 'is')).itertext())
+    return kind, value
+
+
 def worksheet(z, part, name, sink, cells, formats, database, date_system):
     masters = {}
     sink.emit('Sheet ' + name, '\n# Sheet ' + name + '\n')
     with z.open(part) as stream:
         for element in worksheet_cells(stream, name, sink):
-            kind = element.get('t', 'n')
-            stored = element.find('./' + tag('s', 'v'))
-            value = stored.text if stored is not None else None
-            if kind == 's' and value is not None:
-                found = database.execute('SELECT value FROM strings WHERE id=?', (int(value),)).fetchone()
-                value = found[0] if found else None
-            elif kind == 'inlineStr':
-                value = ''.join(element.find('./' + tag('s', 'is')).itertext())
+            kind, value = _recorded_value(element, database)
             style_index = int(element.get('s', '0'))
             address = element.get('r')
             record = {
@@ -726,26 +744,30 @@ def prune_excluded(elements):
     return retained
 
 
+def _copy_render_member(original, cleaned, info):
+    tree = None
+    if info.filename.endswith('.rels'):
+        tree = xml(original, info.filename)
+        prune_excluded(tree)
+    elif info.filename.startswith('ppt/') and info.filename.endswith('.xml'):
+        tree = xml(original, info.filename)
+        prune_excluded(tree.xpath('.//p:cNvPr/../..', namespaces=NS))
+    elif info.filename.startswith('word/') and info.filename.endswith('.xml'):
+        tree = xml(original, info.filename)
+        prune_excluded(tree.iter(tag('w', 'r')))
+    if tree is not None:
+        cleaned.writestr(info.filename, ET.tostring(tree, xml_declaration=True, encoding='utf-8'))
+        return
+    with original.open(info) as content, cleaned.open(info.filename, 'w', force_zip64=True) as destination_member:
+        shutil.copyfileobj(content, destination_member, 1024 * 1024)
+
+
 def render_package(source, output):
     """Return the filtered Office copy and its native PDF export setting."""
     destination = output / Path(source).name
     with zipfile.ZipFile(source) as original, zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED) as cleaned:
         for info in original.infolist():
-            tree = None
-            if info.filename.endswith('.rels'):
-                tree = xml(original, info.filename)
-                prune_excluded(tree)
-            elif info.filename.startswith('ppt/') and info.filename.endswith('.xml'):
-                tree = xml(original, info.filename)
-                prune_excluded(tree.xpath('.//p:cNvPr/../..', namespaces=NS))
-            elif info.filename.startswith('word/') and info.filename.endswith('.xml'):
-                tree = xml(original, info.filename)
-                prune_excluded(tree.iter(tag('w', 'r')))
-            if tree is not None:
-                cleaned.writestr(info.filename, ET.tostring(tree, xml_declaration=True, encoding='utf-8'))
-                continue
-            with original.open(info) as content, cleaned.open(info.filename, 'w', force_zip64=True) as destination_member:
-                shutil.copyfileobj(content, destination_member, 1024 * 1024)
+            _copy_render_member(original, cleaned, info)
     filters = {'.pptx': (
         'pdf:impress_pdf_Export:{"ExportHiddenSlides":{"type":"boolean","value":"false"},'
         '"ExportNotesPages":{"type":"boolean","value":"false"}}')}
@@ -761,8 +783,10 @@ def office_pages(pdf_path, sink, slides, returncode):
     document = pdfium.PdfDocument(pdf_path)
     selected = slides or [(index + 1, 'Rendered source page ' + str(index + 1)) for index in range(len(document))]
     try:
+        complete = bool(selected)
         for index, locator in selected:
             if index > len(document):
+                complete = False
                 sink.event(locator, 'render', 'unsupported', 'Rendered slide/page correspondence unavailable')
                 continue
             page = document[index - 1]
@@ -777,19 +801,15 @@ def office_pages(pdf_path, sink, slides, returncode):
                        'Actual local whole-page/slide fallback; native source locators remain authoritative; '
                        'derived render is not source formula-cache evidence')
             sink.rendered = True
+        return complete
     finally:
         document.close()
 
 
-def render_office(source, sink, root, slides=None):
-    executable = Path(root) / 'tools/LibreOffice/program/soffice.com' if os.name == 'nt' else Path(shutil.which('soffice') or '/missing/soffice')
-    if (Path(__file__).resolve().parents[2] / 'runtime.json').exists():
-        executable = validated_runtime_settings()['renderer']
-    if not executable.exists():
-        sink.event('Office visuals', 'render', 'unsupported', 'Local LibreOffice renderer unavailable')
-        return
-    stage = Path(sink.stage)
-    if stage.parts[-3:-1] == ('.runtime', 'staging'):
+def _renderer_profile(stage):
+    stage = Path(stage)
+    private = stage.parts[-3:-1] == ('.runtime', 'staging')
+    if private:
         activity = stage.parents[2]
         base = safe(activity, activity / '.runtime/lo', False)
         base.mkdir(parents=True, exist_ok=True)
@@ -803,9 +823,10 @@ def render_office(source, sink, root, slides=None):
         '<prop oor:name="MacroSecurityLevel" oor:op="fuse"><value>3</value></prop></item></oor:items>'
     )
     (profile / 'user/registrymodifications.xcu').write_text(settings, encoding='utf-8')
-    output = sink.stage / 'temp/render'
-    output.mkdir(parents=True, exist_ok=True)
-    render_source, export = render_package(source, output)
+    return profile, private
+
+
+def _profile_uri(profile):
     profile_uri = profile.resolve().as_uri()
     if os.name == 'nt':
         import ctypes
@@ -813,12 +834,28 @@ def render_office(source, sink, root, slides=None):
         length = ctypes.windll.kernel32.GetShortPathNameW(str(profile.resolve()), buffer, len(buffer))
         if 0 < length < len(buffer):
             profile_uri = Path(buffer.value).as_uri()
+    return profile_uri
+
+
+def render_office(source, sink, root, slides=None):
+    executable = Path(root) / 'tools/LibreOffice/program/soffice.com' if os.name == 'nt' else Path(shutil.which('soffice') or '/missing/soffice')
+    if (Path(__file__).resolve().parents[2] / 'runtime.json').exists():
+        executable = validated_runtime_settings()['renderer']
+    if not executable.exists():
+        sink.event('Office visuals', 'render', 'unsupported', 'Local LibreOffice renderer unavailable')
+        return
+    profile, private = _renderer_profile(sink.stage)
+    output = sink.stage / 'temp/render'
+    output.mkdir(parents=True, exist_ok=True)
+    render_source, export = render_package(source, output)
+    profile_uri = _profile_uri(profile)
     command = [str(executable), '-env:UserInstallation=' + profile_uri,
                '-env:CrashDumpEnable=false', '--headless', '--norestore', '--nodefault', '--convert-to', export,
                '--outdir', str(output), str(render_source)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=120)
     pdf_path = output / (render_source.stem + '.pdf')
-    office_pages(pdf_path, sink, slides, result.returncode)
+    if office_pages(pdf_path, sink, slides, result.returncode) and private:
+        shutil.rmtree(profile, ignore_errors=True)
 
 
 def relocate_pdf_images(value, markdown_path, stage):
@@ -970,24 +1007,25 @@ def pdf_links(document, page, number, sink):
     return '\n## Original page links\n' + body + '\n'
 
 
+def _read_office(archive, suffix, sink):
+    if any('vbaproject' in name.lower() for name in archive.namelist()):
+        raise NonReady('Macro-enabled source is outside approved initial matrix')
+    if suffix == '.docx':
+        word(archive, sink)
+        return sink.needs_render, None
+    if suffix == '.pptx':
+        slides = presentation(archive, sink)
+        return bool(slides), slides
+    return workbook(archive, sink), None
+
+
 def office(request):
     source = Path(request['source'])
     sink = Sink(Path(request['stage']))
     suffix = source.suffix.lower()
-    slides = None
     try:
-        archive = zipfile.ZipFile(source)
-        with archive:
-            if any('vbaproject' in name.lower() for name in archive.namelist()):
-                raise NonReady('Macro-enabled source is outside approved initial matrix')
-            if suffix == '.docx':
-                word(archive, sink)
-                needed = sink.needs_render
-            elif suffix == '.pptx':
-                slides = presentation(archive, sink)
-                needed = bool(slides)
-            else:
-                needed = workbook(archive, sink)
+        with zipfile.ZipFile(source) as archive:
+            needed, slides = _read_office(archive, suffix, sink)
         if needed:
             render_office(source, sink, request['root'], slides)
         if sink.needs_render and not sink.rendered:

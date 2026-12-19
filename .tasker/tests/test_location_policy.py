@@ -200,6 +200,20 @@ class LocationPolicy(unittest.TestCase):
         self.assertNotEqual(changed["profile"], old_profile)
         self.assertNotIn("bundle", changed)
 
+    @unittest.skipUnless(os.name == "posix", "POSIX directory symlink")
+    def test_symlink_replaced_originals_root_is_refused_before_final_discovery(self):
+        self.policy()
+        activity = Path(core.init_activity(self.workspace, "root-swap")["activity"])
+        invocation = core.Preparation(activity, None, "manual")
+        pointer = (activity / "CURRENT.json").read_bytes()
+        (activity / "originals").rename(activity / "parked-originals")
+        outside = self.base / "outside-originals"
+        outside.mkdir()
+        (activity / "originals").symlink_to(outside, target_is_directory=True)
+        with self.assertRaises(store.NonReady):
+            invocation.finish()
+        self.assertEqual((activity / "CURRENT.json").read_bytes(), pointer)
+
     @unittest.skipUnless(os.name == "nt", "Windows junction semantics")
     def test_replaced_originals_root_is_refused_before_final_discovery(self):
         self.policy()

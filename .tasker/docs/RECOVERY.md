@@ -6,6 +6,18 @@ Retry saved unfinished work through Convert after correcting the located cause.
 Keep edits outside generated folders; rename an edited output folder before asking for a replacement.
 Preserve edited summaries and prior versions through the existing history route.
 
+## Find a document from a saved summary
+
+Open a preserved edit from the current summary. Find saved summaries under `.tasker/build/human-history/Summaries/`.
+Keep the accompanying text and images together. Older Read links may still point to Output and break after a move.
+Leave the saved summary in place. For a replaced export, look under
+`.tasker/build/human-history/<document folder>/<timestamp-id>/`.
+Check Conversion Notes and `Details/provenance.json` against the intended source before choosing a version.
+If several folders share a name, compare `source_sha256` with the SHA-256 of the original file you want.
+The same file can have exports from different conversion settings (`engine_profile`).
+Archive timestamps tell you when a copy was saved. Check the document itself for edits before choosing one.
+Summary and document archive IDs differ. Copy the entire document folder outside the app before cleanup if you need it.
+
 ## Inspect advanced state
 Read .tasker/TASKER.md through a file-capable agent.
 Use the hidden program's copies.py status command for read-only as-of activity state.
@@ -21,7 +33,7 @@ Map prior product-root activities and .runtime prefixes beneath the current hidd
 Resolve current native software through runtime.json. Recreate or verify setup before using a different machine.
 Keep root Input and Output at their visible original locations.
 Keep managed human-history files under .tasker/build/human-history for current recovery.
-Treat old source paths, test receipts, and extraction profiles as historical rather than newly verified readiness.
+Old paths, test receipts and extraction profiles describe past runs. Verify readiness again.
 Avoid resetting state, deleting originals/history, or mass-rewriting receipts to manufacture currentness.
 
 ## Resume interrupted cleanup

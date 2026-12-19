@@ -2,6 +2,7 @@
 from pathlib import Path
 from contextlib import contextmanager
 import hashlib
+import stat
 import json
 import os
 import socket
@@ -66,7 +67,8 @@ def safe(root, path, exists=True):
             info = item.lstat()
         except FileNotFoundError:
             continue
-        require(not item.is_file() or info.st_nlink == 1, "Hard-linked content refused: " + str(item))
+        require(not stat.S_ISLNK(info.st_mode), "Linked or unsupported reparse path refused: " + str(item))
+        require(not stat.S_ISREG(info.st_mode) or info.st_nlink == 1, "Hard-linked content refused: " + str(item))
     require(path.resolve().is_relative_to(root.resolve()), "Resolved path escapes activity")
     require(not exists or path.exists(), "Missing path: " + str(path))
     return path
@@ -90,9 +92,15 @@ def fingerprint(path, deadline=None):
 
 
 @contextmanager
-def lock(path, timeout=30, deadline=None):
+def lock(path, timeout=30, deadline=None, *, cleanup=False):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    library = path.parent.parts[-3:] == ('activities', 'easy-button-library', '.runtime')
+    def check_cleanup():
+        if not cleanup and library:
+            require(not (path.parents[3] / '.runtime/human/cleanup.pending.json').exists(),
+                    'Cleanup interrupted or in progress. Finish cleanup first.')
+    check_cleanup()
+    path.parent.mkdir(parents=not library, exist_ok=True)
     budget_end = float('inf') if deadline is None else deadline
     wait_end = min(time.monotonic() + timeout, budget_end)
     identity = {"host": socket.gethostname(), "pid": os.getpid(), "id": uuid.uuid4().hex}
@@ -112,23 +120,60 @@ def lock(path, timeout=30, deadline=None):
             os.fsync(stream.fileno())
         break
     try:
+        check_cleanup()
         yield
     finally:
         if path.exists() and read(path) == identity:
             path.unlink()
 
 
-def load_catalog(activity):
+def _read_catalog_json(path):
+    try:
+        return read(path)
+    except (ValueError, RecursionError) as exc:
+        raise NonReady("Invalid committed catalog JSON; preserve data and recover verified catalog") from exc
+
+
+def unpublished_initial_catalog(activity):
+    if any(safe(activity, activity / "ai/sources").iterdir()):
+        return False
+    catalogs = safe(activity, activity / "ai/catalogs").iterdir()
+    first = next(catalogs, None)
+    if first is None:
+        return True
+    if next(catalogs, None) is not None or not first.name.startswith("00000001-"):
+        return False
+    manifest = _read_catalog_json(safe(activity, first / "manifest.json"))
+    return _empty_manifest_matches(manifest, activity, first)
+
+
+def _empty_manifest_matches(manifest, activity, first):
+    return (isinstance(manifest, dict) and manifest.get("schema") == 1
+            and manifest.get("counter") == 1 and manifest.get("sources") == {}
+            and manifest.get("index_sha256") == digest_file(safe(activity, first / "FILES.md")))
+
+
+def load_catalog(activity, *, preparing=False):
     activity = Path(activity)
     pointer = safe(activity, activity / "CURRENT.json", False)
     if not pointer.exists():
+        if preparing:
+            require(unpublished_initial_catalog(activity),
+                    "Missing CURRENT.json; restore the verified catalog pointer before preparation")
         return {"schema": 1, "counter": 0, "sources": {}, "created_at": time.time()}
-    selected = read(pointer)
+    selected = _read_catalog_json(pointer)
+    require(isinstance(selected, dict) and all(isinstance(selected.get(key), str) and selected[key] for key in ("manifest", "sha256")), "Invalid committed catalog pointer")
     manifest = safe(activity, activity / selected["manifest"])
     require(digest_file(manifest) == selected["sha256"], "Committed catalog integrity failed; preserve data and recover verified catalog")
-    result = read(manifest)
+    result = _read_catalog_json(manifest)
+    require(isinstance(result, dict), "Invalid committed catalog manifest")
+    sources = result.get("sources")
+    require(isinstance(sources, dict), "Invalid committed catalog sources")
+    for entry in sources.values():
+        if not isinstance(entry, dict):
+            raise NonReady("Invalid committed catalog sources")
     index = safe(activity, manifest.parent / "FILES.md")
-    require(digest_file(index) == result["index_sha256"], "Committed index edited or damaged")
+    require(digest_file(index) == result.get("index_sha256"), "Committed index edited or damaged")
     return result
 
 

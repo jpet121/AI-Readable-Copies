@@ -49,7 +49,7 @@ jobs:
           "TEST_PYTHON=$($runtime.python)" >> $env:GITHUB_ENV
           & $runtime.python -m pip check
 
-      - name: Run the full suite and reject skips
+      - name: Run the full suite and reject unexpected skips
         shell: pwsh
         run: |
           @'
@@ -58,10 +58,17 @@ jobs:
 
           suite = unittest.defaultTestLoader.discover(".tasker/tests")
           result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if result.testsRun < 131:
-              sys.exit("Expected at least 131 tests")
-          if result.skipped:
-              sys.exit(f"Unexpected skipped tests: {result.skipped}")
+          if sys.platform != "win32" or not __debug__:
+              sys.exit("Native Windows with assertions enabled is required")
+          if result.testsRun < 141:
+              sys.exit("Expected at least 141 tests")
+          posix_only = (
+              "test_location_policy.LocationPolicy.test_symlink_replaced_originals_root_is_refused_before_final_discovery",
+              "POSIX directory symlink",
+          )
+          skips = [(test.id(), reason) for test, reason in result.skipped]
+          if skips and skips != [posix_only]:
+              sys.exit(f"Unexpected skipped tests: {skips}")
           sys.exit(not result.wasSuccessful())
           '@ | & $env:TEST_PYTHON -B -
 

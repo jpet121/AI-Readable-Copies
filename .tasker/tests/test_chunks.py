@@ -6,6 +6,31 @@ from copies.chunks import make_chunks, encoding
 
 
 class Chunks(unittest.TestCase):
+    def test_resume_rejects_cursor_past_committed_text(self):
+        from unittest.mock import patch
+        from copies import chunks
+
+        def interrupt(*args):
+            replace(*args)
+            raise InterruptedError
+
+        replace = chunks.replace_checkpoint
+        for field in ("resume_line", "resume_char"):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                source = root / "blocks"
+                source.write_text(json.dumps(dict(id=1, locator={}, text="a" * 4000)) + "\n")
+                args = source, root / "chunks", 200
+                with patch.object(chunks, "replace_checkpoint", interrupt):
+                    with self.assertRaises(InterruptedError):
+                        make_chunks(*args)
+                progress = root / "chunks-progress.json"
+                state = json.loads(progress.read_text())
+                state[field] += 1 if field == "resume_char" else source.stat().st_size
+                progress.write_text(json.dumps(state))
+                with self.assertRaisesRegex(ValueError, "resume position"):
+                    make_chunks(*args)
+
     def test_unicode_source_reconstructs_exactly_and_all_parts_obey_actual_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

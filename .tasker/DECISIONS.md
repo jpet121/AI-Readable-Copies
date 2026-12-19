@@ -26,7 +26,7 @@ Hide technical storage inside .tasker. Treat hiding as presentation rather than 
 Support PDF, DOCX, XLSX, and PPTX through the same ordinary route.
 Preserve true extensions and separate same-stem outputs across formats.
 Preserve manual edits, added files, prior exports, checkpoints, and consent records.
-Require actual version-bound permission above 50,000,000,000 bytes before content reading or import.
+Require version-specific permission above the configured threshold before reading or importing content.
 Retain finite processing passes and saved continuation; report historical and partial outcomes truthfully.
 
 ## D-HUM-004 — Preserve renderer safety and bounded profiles

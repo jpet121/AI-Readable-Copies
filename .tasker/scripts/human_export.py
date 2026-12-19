@@ -143,6 +143,20 @@ def _export_text(bundle, stage, label, token_limit, ceiling):
     return parts, actual.hexdigest(), asset_map
 
 
+def _append_sidecars(notes, sidecars):
+    notes.extend(["## Supporting data", ""])
+    descriptions = {"feature-inventory.jsonl": "Located content inventory: omissions, hidden-content handling, and review findings",
+                    "result.json": "Extraction result and limitations summary" +
+                                   (" (see Content Inventory for individual findings)" if "feature-inventory.jsonl" in sidecars else ""),
+                    "cells.jsonl": "Canonical workbook cells, formulas, recorded results and definitions"}
+    for original, relative in sidecars.items():
+        notes.append("- [" + descriptions[original] + "](" + quote(relative, safe="/") + ").")
+    if "cells.jsonl" in sidecars:
+        notes.extend(["", "Treat workbook results as recorded/cached or unavailable, not freshly recalculated.",
+                      "Read relevant addressed ranges in Workbook Cells.jsonl; the entire file is not a single 200K-token chunk."])
+    notes.append("")
+
+
 def _conversion_notes(label, input_name, entry, historical, sidecars, quality_notes):
     status = "previously converted, preserved historical result" if historical else entry["status"]
     notes = ["# Conversion Notes — " + label, "",
@@ -153,16 +167,7 @@ def _conversion_notes(label, input_name, entry, historical, sidecars, quality_no
              "Read exported text as the saved extracted blocks, with readable image paths and part headings.",
              "Inspect page/slide images for exact code, tables, diagrams, formatting, and wording absent from searchable text.", ""]
     if sidecars:
-        notes.extend(["## Supporting data", ""])
-        descriptions = {"feature-inventory.jsonl": "Located content inventory: omissions, hidden-content handling, and review findings",
-                        "result.json": "Extraction result and complete limitations",
-                        "cells.jsonl": "Canonical workbook cells, formulas, recorded results and definitions"}
-        for original, relative in sidecars.items():
-            notes.append("- [" + descriptions[original] + "](" + quote(relative, safe="/") + ").")
-        if "cells.jsonl" in sidecars:
-            notes.extend(["", "Treat workbook results as recorded/cached or unavailable, not freshly recalculated.",
-                          "Read relevant addressed ranges in Workbook Cells.jsonl; the entire file is not a single 200K-token chunk."])
-        notes.append("")
+        _append_sidecars(notes, sidecars)
     if entry.get("reason"):
         notes.extend(["Saved limitations: " + entry["reason"], ""])
     if quality_notes:
@@ -197,7 +202,15 @@ def _export_record(root, activity, entry, stage, label, input_name, historical, 
         "token_limit": token_limit,
     }
     atomic(stage / "Details/provenance.json", record)
-    record["files"] = {path.relative_to(stage).as_posix(): digest_file(path) for path in stage.rglob("*") if path.is_file()}
+    def scan_failed(error):
+        raise error
+
+    record["files"] = {}
+    for base, _, names in os.walk(stage, onerror=scan_failed):
+        for name in names:
+            path = Path(base) / name
+            if path.is_file():
+                record["files"][path.relative_to(stage).as_posix()] = digest_file(path)
     atomic(stage / "Details/export.json", record)
     return record
 
@@ -250,7 +263,10 @@ def export_matches(root, folder, record):
         require(read(export) == record, "Export metadata differs from its saved record")
         expected = {**record["files"], "Details/export.json": digest_file(export)}
         actual = {}
-        for base, directories, files in os.walk(folder, followlinks=False):
+        def scan_failed(error):
+            raise error
+
+        for base, directories, files in os.walk(folder, followlinks=False, onerror=scan_failed):
             for name in directories:
                 safe(root, Path(base) / name)
             for name in files:

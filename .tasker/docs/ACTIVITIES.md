@@ -1,6 +1,6 @@
 # Advanced activities and content readiness
 
-Start with [TASKER.md](../TASKER.md) and resolve commands from the outer folder.
+Start with [TASKER.md](../TASKER.md).
 
 ## Run advanced commands
 
@@ -8,16 +8,18 @@ Run from the outer folder after setup:
 
 ```powershell
 py -3.12 -B .tasker/scripts/launch.py engine init --name my-project
+
 py -3.12 -B .tasker/scripts/launch.py engine prepare --activity my-project
+
 py -3.12 -B .tasker/scripts/launch.py engine status --activity my-project
 ```
 
-Use python3 instead of py -3.12 on Unix after native setup.
+On Unix, replace `py -3.12` with `python3` after native setup.
 Place advanced originals in init's returned originals directory; keep outer Input/Output for ordinary conversion.
 Treat status as last-known evidence. Interpret exit ten as attention-needed and twenty as invalid operation or setup.
 Use launch.py ready --activity my-project -- followed by explicit consumer arguments.
-Require consumers to use COPIES_TASK_CONTEXT and COPIES_PINNED_INDEX; expect no consumer launch when preparation remains non-ready.
-Use modes for before-task/watch/schedule settings; run enabled watch/schedule commands in the foreground without an automatic service.
+Consumers must use `COPIES_TASK_CONTEXT` and `COPIES_PINNED_INDEX`. Launch only after successful preparation.
+Use `modes` for before-task, watch and schedule settings. Run enabled watchers and schedules in the foreground without installing a service.
 Read launch.py engine --help and each subcommand's --help for exact arguments.
 Run synthetic checks through runtime.json's verified interpreter; keep test fixtures with their tests.
 
@@ -34,6 +36,6 @@ Run synthetic checks through runtime.json's verified interpreter; keep test fixt
 
 Show required source size, version, threshold, and resource limits before requesting actual consent.
 Confirm only the displayed token after permission; prepare again. Reapprove changed or removed observed versions.
-Treat 50GB permission as authorization for a bounded attempt, never unlimited resources or guaranteed success.
+Approval covers one bounded attempt.
 Keep text parts within 200,000 recorded-tokenizer tokens including headers. Reserve separate model instruction, output, and visual headroom.
 Keep cached workbook results unverified; claim no fresh recalculation without execution evidence.

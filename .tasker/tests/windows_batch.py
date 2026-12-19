@@ -70,7 +70,11 @@ def verify_exports(root, originals):
     assert inventory(root / 'Input') == originals
     summary = output / 'Conversion Summary.md'
     assert hashlib.sha256(summary.read_bytes()).hexdigest() == state['summary_sha256']
-    assert summary.read_text(encoding='utf-8').count('| Converted |') == len(SAMPLES)
+    report = summary.read_text(encoding="utf-8")
+    assert report.count("| Converted |") == len(SAMPLES)
+    for sample in SAMPLES:
+        stem = Path(sample).stem
+        assert f"| {stem} | [Read]({stem}/{stem}.md) | Converted |" in report.splitlines(), sample
     assert {p.name for p in output.iterdir()} == {Path(n).stem for n in SAMPLES} | {summary.name}
     for name, expected in SAMPLES.items():
         check_book(output / Path(name).stem, state['books'][name], expected, originals[name])
@@ -121,7 +125,9 @@ def main():
         shutil.copytree(fixtures, root / 'Input')
         launch(root, 'Convert.cmd')
         verify_exports(root, originals)
+        exports = inventory(root / "Output")
         clean(root, before)
+        assert inventory(root.parent / "Output") == exports, "Cleanup changed moved exports"
         assert inventory(root.parent / 'Input') == originals
         assert inventory(fixtures) == originals
 

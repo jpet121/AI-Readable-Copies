@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from urllib.parse import quote
 from contextlib import contextmanager
 import argparse
+import re
 import os
 import shutil
 import sys
@@ -17,7 +18,7 @@ ROOT = PROGRAM_ROOT.parent if PROGRAM_ROOT.name == ".tasker" else PROGRAM_ROOT
 sys.path.insert(0, str(PROGRAM_ROOT / "src"))
 from copies import core
 from copies.store import safe, read, atomic, load_catalog, signature, stamp, NonReady, require
-from copies.chunks import digest_file, replace_checkpoint
+from copies.chunks import digest_file
 from human_export import clean_label, allocate_label, export_book, export_matches
 
 MAX_PREPARE_PASSES = 12
@@ -82,60 +83,280 @@ def run_lock(root):
                 fcntl.flock(stream, fcntl.LOCK_UN)
 
 
-def summary_rows(root, saved, problems):
+def _part_links(root, record):
+    links = []
+    available = set()
+    for number, part in enumerate(record["parts"], 1):
+        path = safe(root, Path(root) / "Output" / record["label"] / part["path"], False)
+        if not path.is_file():
+            continue
+        available.add(part["path"])
+        title = {1: "Read"}.get(len(record["parts"]), "Part " + str(number))
+        target = quote(record["label"] + "/" + part["path"], safe="/")
+        links.append("[" + title + "](" + target + ")")
+    return links, available
+
+
+def _summary_status(record, needs_attention, missing, links):
+    status = {"ready": "Converted"}.get(record["engine_status"], "Converted with notes")
+    if record["historical"]:
+        status = "Previous conversion; see notes"
+    if needs_attention:
+        status = "Previous output retained; needs attention"
+    if missing:
+        status = "Needs attention" if needs_attention else status
+        status += "; Some text parts unavailable" if links else "; Output unavailable"
+    return status
+
+
+def summary_rows(root, saved, problems, visible=None):
     rows = ["# Your converted documents", "",
             "Open a named folder, then its titled Markdown or ordered parts. Keep accompanying images and workbook data together.", "",
             "Read Conversion Notes for limitations. Find provenance in Details.", "",
             "| Document | Text | Status |", "|---|---|---|"]
     for name, record in sorted(saved["books"].items(), key=lambda item: item[1]["label"].casefold()):
-        links = []
-        for number, part in enumerate(record["parts"], 1):
-            title = {1: "Read"}.get(len(record["parts"]), "Part " + str(number))
-            target = quote(record["label"] + "/" + part["path"], safe="/")
-            links.append("[" + title + "](" + target + ")")
-        status = {"ready": "Converted"}.get(record["engine_status"], "Converted with notes")
-        if record["historical"]:
-            status = "Previous conversion; see notes"
+        links, available = _part_links(root, record)
         prefix = name + ":"
         needs_attention = any(item.startswith(prefix) and not item.startswith(prefix + " converted with notes;") for item in problems)
-        if needs_attention:
-            status = "Previous output retained; needs attention"
+        if visible is not None and available:
+            visible[name] = available
+        missing = len(links) != len(record["parts"])
+        status = _summary_status(record, needs_attention, missing, links)
         if not (Path(root) / "Input" / name).exists():
-            status += "; Input removed, output retained"
+            status += "; Input removed" if missing else "; Input removed, output retained"
             reconcile_consents(root, saved, [name])
         label = record["label"].replace("|", "\\|")
-        rows.append("| " + label + " | " + " Â· ".join(links) + " | " + status + " |")
+        rows.append("| " + label + " | " + " · ".join(links) + " | " + status + " |")
     rows.extend(["", "Edit originals in Input. Put personal notes outside generated folders.",
                  "Rename edited document folders before requesting replacement. Preserve technical storage; originals and history are never automatically deleted.", ""])
     return rows
 
 
-def summary(root, saved, problems=None):
-    problems = problems or []
-    lines = summary_rows(root, saved, problems)
-    if problems:
-        lines.extend(["", "## Needs attention", ""] + ["- " + problem for problem in problems])
-    target = safe(root, Path(root) / "Output/Conversion Summary.md", False)
-    if target.exists() and digest_file(target) != saved.get("summary_sha256"):
-        name = "Conversion Summary - Saved " + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6] + ".md"
-        archive = safe(root, internal(root, "build/human-history/Summaries") / name, False)
-        archive.parent.mkdir(parents=True, exist_ok=True)
+def _register_summary(root, saved, archive):
+    relative = archive.relative_to(root).as_posix()
+    history = saved.setdefault("summary_history", [])
+    history.append(relative)
+    indexes = saved.setdefault("summary_indexes", {})
+    indexes[relative] = saved.get("summary_versions", {})
+    for key in list(indexes):
+        if key not in history[-3:]:
+            del indexes[key]
+    print("Previous summary preserved: " + str(archive.relative_to(root)), flush=True)
+
+
+def _snapshot_files(root, saved, snapshot, *, copying):
+    for key, version in saved.get("summary_versions", {}).items():
+        label = version.get("label") or saved["books"][key]["label"]
+        if copying:
+            folder = relocated(root, version["archive"]) if version.get("archive") else Path(root) / "Output" / label
+        for part, digest in (version["parts"] | version.get("images", {})).items():
+            source = safe(root, folder / part, False) if copying else None
+            dest = safe(root, snapshot / label / part, False)
+            dest.relative_to(snapshot)
+            yield source, dest, digest
+
+
+def _valid_archive_path(root, archive):
+    base = internal(root, "build/human-history/Summaries")
+    pattern = r"Conversion Summary - Saved [0-9]{8}T[0-9]{6}-[a-f0-9]{6}\.md"
+    return bool(archive.parent.parent == base
+                and re.fullmatch("[a-f0-9]{32}", archive.parent.name)
+                and re.fullmatch(pattern, archive.name)
+                and not archive.exists() and archive.parent.is_dir())
+
+
+def _reusable_summary(root, saved, archive):
+    if not _valid_archive_path(root, archive):
+        return False
+    for _, path, digest in _snapshot_files(root, saved, archive.parent, copying=False):
+        if not digest or not path.is_file() or digest_file(path) != digest:
+            return False
+    return True
+
+
+def _copy_part(source, dest, copies):
+    with source.open("rb") as src, dest.open("xb") as out:
+        try:
+            shutil.copyfileobj(src, out, 65536)
+        finally:
+            try:
+                out.flush()
+            finally:
+                copies.append((dest, os.fstat(out.fileno())))
+
+
+def _copy_snapshot(root, saved, snapshot, copies):
+    for source, dest, digest in _snapshot_files(root, saved, snapshot, copying=True):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        _copy_part(source, dest, copies)
+        require(digest and digest_file(dest) == digest, "Archived part changed")
+
+
+def _discard_copies(copies):
+    for path, original in reversed(copies):
+        try:
+            current = path.lstat()
+            if (os.path.samestat(original, current) and original.st_size == current.st_size
+                    and original.st_ctime_ns == current.st_ctime_ns):
+                path.unlink()
+        except OSError:
+            pass
+
+
+def _archive_edit(root, saved, target, expected, previous, pending_digest):
+    name = "Conversion Summary - Saved " + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "-" + uuid.uuid4().hex[:6] + ".md"
+    reuse = previous is not None and pending_digest == expected and _reusable_summary(root, saved, previous)
+    if reuse:
+        archive = previous
+    else:
+        snapshot = safe(root, internal(root, "build/human-history/Summaries") / uuid.uuid4().hex, False)
+        snapshot.mkdir(parents=True)
+        archive = snapshot / name
+    copies = []
+    try:
+        if not reuse:
+            _copy_snapshot(root, saved, snapshot, copies)
+        saved["pending_edit_sha256"] = expected
+        saved["pending_summary"] = archive.relative_to(root).as_posix()
+        save(root, saved)
         target.rename(archive)
-        saved.setdefault("summary_history", []).append(archive.relative_to(root).as_posix())
-        print("Previous summary preserved: " + str(archive.relative_to(root)), flush=True)
+    except (Exception, KeyboardInterrupt):
+        if not archive.exists():
+            _discard_copies(copies)
+        raise
+    _register_summary(root, saved, archive)
+    del saved["pending_summary"]
+    del saved["pending_edit_sha256"]
+
+
+def _recover_summary(root, saved, target):
+    previous = None
+    pending_digest = saved.pop("pending_edit_sha256", None)
+    pending = saved.pop("pending_summary", None)
+    if pending:
+        previous = safe(root, relocated(root, pending), False)
+        if previous.is_file():
+            _register_summary(root, saved, previous)
+            save(root, saved)
+    expected = digest_file(target) if target.exists() else None
+    intent = saved.pop("summary_write", None)
+    if intent and expected == intent[0]:
+        saved["summary_sha256"], saved["summary_versions"] = intent
+    if expected and expected != saved.get("summary_sha256"):
+        _archive_edit(root, saved, target, expected, previous, pending_digest)
+        return None
+    return expected
+
+
+def _saved_part_links(root, version, lines):
+    if not version.get("archive"):
+        return
+    folder = relocated(root, version["archive"])
+    for part, digest in version["parts"].items():
+        path = safe(root, folder / part, False)
+        if path.is_file() and digest and digest_file(path) == digest:
+            link = quote("../" + path.relative_to(root).as_posix(), safe="/")
+            lines.append("  - [Read saved version](" + link + ")")
+
+
+def _append_history(root, saved, lines):
     if saved.get("summary_history"):
         lines.extend(["", "Open preserved summary edits:"])
         for previous in saved["summary_history"][-3:]:
-            target_link = quote("../" + relocated(root, previous).relative_to(root).as_posix(), safe="/")
-            lines.append("- [Saved summary](" + target_link + ")")
+            summary_file = safe(root, relocated(root, previous), False)
+            if summary_file.is_file():
+                target_link = quote("../" + summary_file.relative_to(root).as_posix(), safe="/")
+                lines.append("- [Saved summary](" + target_link + ")")
+            else:
+                lines.append("- Saved summary unavailable")
+            for version in saved.get("summary_indexes", {}).get(previous, {}).values():
+                _saved_part_links(root, version, lines)
+
+
+def _summary_version(book, visible):
+    files = book.get("files", {})
+    return {
+        "label": book["label"],
+        "images": {path: sha for path, sha in files.items() if path.startswith("images/")},
+        "parts": {p["path"]: book["files"].get(p["path"]) for p in book["parts"] if p["path"] in visible},
+        "digest": files.get("Details/provenance.json"),
+    }
+
+
+def _publish_summary(root, saved, target, expected, temp, versions):
+    generated = digest_file(temp)
+    if expected:
+        displaced = safe(root, internal(root, "build/human-history/Summaries") / ("Conversion Summary - Saved " + uuid.uuid4().hex + ".md"), False)
+        displaced.parent.mkdir(parents=True, exist_ok=True)
+        saved["pending_summary"] = displaced.relative_to(root).as_posix()
+    saved["summary_write"] = [generated, versions]
+    save(root, saved)
+    if (digest_file(target) if target.exists() else None) != expected:
+        temp.unlink()
+        raise OSError("Summary changed during conversion. Retry to preserve edits.")
+    try:
+        if expected:
+            target.rename(displaced)
+            if digest_file(displaced) != expected:
+                raise OSError("Summary changed during conversion. Retry to preserve edits.")
+        with temp.open("rb") as source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+            output.flush()
+            os.fsync(output.fileno())
+        if expected:
+            if digest_file(displaced) == expected:
+                displaced.unlink()
+            else:
+                _register_summary(root, saved, displaced)
+            del saved["pending_summary"]
+    finally:
+        temp.unlink(missing_ok=True)
+    del saved["summary_write"]
+    saved["summary_versions"] = versions
+    saved["summary_sha256"] = generated
+    save(root, saved)
+
+
+def summary(root, saved, problems=None):
+    problems = problems or []
+    visible = {}
+    lines = summary_rows(root, saved, problems, visible)
+    if problems:
+        lines.extend(["", "## Needs attention", ""] + ["- " + problem for problem in problems])
+    target = safe(root, Path(root) / "Output/Conversion Summary.md", False)
+    expected = _recover_summary(root, saved, target)
+    _append_history(root, saved, lines)
     temp = safe(root, internal(root, ".runtime/human") / ("summary-" + uuid.uuid4().hex + ".tmp"), False)
     with temp.open("x", encoding="utf-8") as output:
         output.write("\n".join(lines))
         output.flush()
         os.fsync(output.fileno())
-    replace_checkpoint(temp, target)
-    saved["summary_sha256"] = digest_file(target)
-    save(root, saved)
+    versions = {name: _summary_version(book, visible[name])
+                for name, book in saved["books"].items() if name in visible}
+    _publish_summary(root, saved, target, expected, temp, versions)
+
+
+def remember_archive(saved, pending, archived):
+    if archived:
+        previous = pending["previous"]
+        versions = [saved.get("summary_versions", {}), *saved.get("summary_indexes", {}).values()]
+        digest = previous.get("files", {}).get("Details/provenance.json")
+        for entries in versions:
+            version = entries.get(previous["input_name"])
+            if digest and version and version["digest"] == digest:
+                version.setdefault("archive", pending["archive"])
+
+
+def _previous_archive(root, pending):
+    archived = False
+    if pending.get("previous") is not None:
+        history = safe(root, relocated(root, pending["archive"]), False)
+        archived = history.exists()
+        require(not pending.get("archived") or archived, "Previous output archive missing. Restore the archive before resuming.")
+        if archived:
+            require(export_matches(root, history, pending["previous"]),
+                    "Previous output archive changed. Restore the archive before resuming.")
+    return archived
 
 
 def recover_publication(root, saved):
@@ -145,7 +366,9 @@ def recover_publication(root, saved):
     record = pending["record"]
     destination = safe(root, Path(root) / "Output" / record["label"], False)
     stage = safe(root, relocated(root, pending["stage"]), False)
+    archived = _previous_archive(root, pending)
     if export_matches(root, destination, record):
+        remember_archive(saved, pending, archived)
         saved["books"][record["input_name"]] = record
         saved["pending"] = None
         save(root, saved)
@@ -159,7 +382,12 @@ def recover_publication(root, saved):
         archive.parent.mkdir(parents=True, exist_ok=True)
         require(not archive.exists(), "Saved output archive already exists. Preserve it and inspect the publication checkpoint.")
         destination.rename(archive)
+        archived = True
+    if archived and not pending.get("archived"):
+        pending["archived"] = True
+        save(root, saved)
     stage.rename(destination)
+    remember_archive(saved, pending, archived)
     saved["books"][record["input_name"]] = record
     saved["pending"] = None
     save(root, saved)
@@ -403,6 +631,17 @@ def convert_source(root, saved, source, interactive):
     return record
 
 
+def _convert_input(root, saved, source, interactive, problems):
+    try:
+        record = convert_source(root, saved, source, interactive)
+        if not record["historical"] and record["engine_status"] != "ready":
+            problems.append(source.name + ": converted with notes; see Output/" + record["label"] + "/Conversion Notes.md.")
+    except (NonReady, OSError, ValueError, KeyError) as error:
+        message = source.name + ": " + str(error)
+        problems.append(message)
+        print("NEEDS ATTENTION: " + message, flush=True)
+
+
 def process_inputs(root, *, interactive=False):
     root = Path(root)
     dirs(root)
@@ -416,23 +655,20 @@ def process_inputs(root, *, interactive=False):
             print("NEEDS ATTENTION: " + problem, flush=True)
         if not paths:
             print("No supported documents to convert. Put " + SUPPORTED_LABEL + " files directly in Input.", flush=True)
+            summary(root, saved, problems)
         for source in paths:
-            try:
-                record = convert_source(root, saved, source, interactive)
-                problems += ([source.name + ": converted with notes; see Output/" + record["label"] + "/Conversion Notes.md."]
-                             if not record["historical"] and record["engine_status"] != "ready" else [])
-            except (NonReady, OSError, ValueError, KeyError) as error:
-                message = source.name + ": " + str(error)
-                problems.append(message)
-                print("NEEDS ATTENTION: " + message, flush=True)
+            _convert_input(root, saved, source, interactive, problems)
             summary(root, saved, problems)
             atomic(internal(root, ".runtime/human/checkpoint.json"), {
                 "updated_at_utc": datetime.now(timezone.utc).isoformat(), "last_input": source.name,
                 "books_available": len(saved["books"]), "problems": problems})
-        summary(root, saved, problems)
+    if problems:
+        print("\nOpen Output/Conversion Summary.md and review Needs attention before clearing either folder.", flush=True)
+        return 10
     print("\nFinished. Open Output. Conversion Summary.md lists your documents and any notes.", flush=True)
-    print('After saving this batch elsewhere and emptying Input and Output, use Clean Batch.cmd.', flush=True)
-    return 10 if problems else 0
+    cleanup = 'Clean Batch.cmd' if os.name == 'nt' else './"Clean Batch.sh"'
+    print(f'After saving this batch elsewhere and emptying Input and Output, use {cleanup}.', flush=True)
+    return 0
 
 
 def main():

@@ -70,19 +70,39 @@ class ChunkState:
         self.part_number = self.saved['parts'] + 1
         self.resume_line = self.saved['resume_line']
         self.resume_char = self.saved['resume_char']
-        with self.index_path.open('r+b') as stream:
-            stream.truncate(self.saved['index_bytes'])
+        limit = self.saved['index_bytes']
+        if type(limit) is not int or limit < 0 or limit > self.index_path.stat().st_size:
+            raise ValueError('Invalid chunk index offset')
+        self._restore_index(limit)
+        self.index = self.index_path.open('a', encoding='utf-8', newline='')
+
+    def _restore_index(self, limit):
         count = 0
-        with self.index_path.open(encoding='utf-8', newline='') as stream:
-            for line in stream:
+        with self.index_path.open('r+b') as stream:
+            remaining = limit
+            while remaining:
+                raw = stream.readline(remaining)
+                if not raw.endswith(b'\n'):
+                    raise ValueError('Incomplete chunk index record')
+                remaining -= len(raw)
+                line = raw.decode('utf-8')
                 entry = json.loads(line)
                 if digest_file(self.destination.parent / entry['path']) != entry['sha256']:
                     raise ValueError('Committed chunk checkpoint damaged; preserve and review')
                 self.chain = hashlib.sha256((self.chain + line).encode('utf-8')).hexdigest()
                 count += 1
+            self._verify_cursor(count, entry if count else None)
+            stream.truncate(limit)
+
+    def _verify_cursor(self, count, entry):
         if (self.chain, count) != (self.saved['chain'], self.saved['parts']):
             raise ValueError('Chunk index checkpoint changed')
-        self.index = self.index_path.open('a', encoding='utf-8', newline='')
+        if not count:
+            raise ValueError('Empty committed chunk index')
+        last = entry['segments'][-1]
+        if (type(self.resume_line) is not int or type(self.resume_char) is not int or
+                (self.resume_line, self.resume_char) != (last['line_offset'], last['source_end'])):
+            raise ValueError('Chunk resume position disagrees with committed mapping')
 
 
     def count(self, text):
@@ -118,6 +138,10 @@ class ChunkState:
         self.mapping = []
         self.part_number += 1
 
+    def _over_budget(self, candidate):
+            # Byte-pair encoding can only merge the initial UTF-8 bytes.
+            return len(candidate.encode("utf-8", "surrogatepass")) > self.maximum and self.count(candidate) > self.maximum
+
     def consume(self, block, line_offset, offset):
         text = block['text']
         while offset < len(text):
@@ -126,7 +150,7 @@ class ChunkState:
             end = min(len(text), offset + 32768)
             piece = text[offset:end]
             preamble = CHUNK_HEADER.format(number=self.part_number) + ''.join(self.parts)
-            split = self.count(preamble + piece) > self.maximum
+            split = self._over_budget(preamble + piece)
             if split:
                 if self.parts:
                     self.flush()
@@ -178,6 +202,15 @@ def make_chunks(blocks_path, destination, max_tokens=200_000, encoding_name='o20
     return result
 
 
+def _index_entry(stage, directory, chunk):
+    locators = list(dict.fromkeys(segment['locator'] for segment in chunk['segments']))
+    note = '; contains mapped continuation; retain source table/cell identifiers' if any(segment['continued'] for segment in chunk['segments']) else ''
+    locations = '; '.join(locators[:4])
+    locations += ''.join(map(' … through {}'.format, locators[4:][-1:]))
+    target = Path(os.path.relpath(stage / chunk['path'], directory)).as_posix()
+    return f"- [Part {Path(chunk['path']).stem}]({target}): {chunk['tokens']:,} tokens; {locations}{note}."
+
+
 def write_master(stage, source_name, chunk_index, limitations):
     stage = Path(stage)
     paginated = chunk_index['chunk_count'] > 200
@@ -197,13 +230,7 @@ def write_master(stage, source_name, chunk_index, limitations):
                 write = partial((directory / name).write_text, encoding='utf-8')
                 master.write(f'- [Part index {number}](index/{name}) — up to 200 part entries; follow source locators.\n')
             for line in batch:
-                chunk = json.loads(line)
-                locators = list(dict.fromkeys(segment['locator'] for segment in chunk['segments']))
-                note = '; contains mapped continuation; retain source table/cell identifiers' if any(segment['continued'] for segment in chunk['segments']) else ''
-                locations = '; '.join(locators[:4])
-                locations += ''.join(map(' … through {}'.format, locators[4:][-1:]))
-                target = Path(os.path.relpath(stage / chunk['path'], directory)).as_posix()
-                lines.append(f"- [Part {Path(chunk['path']).stem}]({target}): {chunk['tokens']:,} tokens; {locations}{note}.")
+                lines.append(_index_entry(stage, directory, json.loads(line)))
             write('\n'.join(lines) + '\n')
         if limitations:
             master.write('\n## Located limitations\n' + '\n'.join(map('- {}'.format, limitations)) + '\n')
