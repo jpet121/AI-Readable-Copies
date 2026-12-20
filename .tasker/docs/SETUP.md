@@ -11,6 +11,8 @@ Preserve history and runtime.json. Rebind installed software on the new machine 
 ## Prepare the new machine
 Install Python 3.12 and a local LibreOffice renderer for the destination platform.
 On Windows, run setup from the outer folder.
+If the Python launcher is missing, check `python --version`. With Python 3.12, replace `py -3.12` with `python`.
+Both Windows buttons check these commands in order.
 
 Reinstalling? Append `--asset-root` and the quoted absolute path to a new, empty directory outside the app.
 An interrupted download can leave partial files in a reused directory even if runtime.json stays unchanged.

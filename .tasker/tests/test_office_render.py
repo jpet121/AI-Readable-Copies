@@ -1,6 +1,7 @@
 """Regression for Windows LibreOffice profiles nested beneath long stages."""
 
 from functools import partial
+from types import SimpleNamespace
 from pathlib import Path
 from urllib.parse import urlsplit, unquote
 import shutil, subprocess, sys, tempfile, unittest
@@ -22,11 +23,11 @@ class OfficeRender(unittest.TestCase):
 
             try:
                 with patch.object(
-                    convert.subprocess,
-                    "run",
-                    side_effect=partial(
+                    convert,
+                    "subprocess",
+                    SimpleNamespace(run=partial(
                         self.native_boundary, activity=activity, stage=stage, seen=seen
-                    ),
+                    )),
                 ):
                     convert.render_office(
                         ROOT / "tests/fixtures/chart-notes.pptx",

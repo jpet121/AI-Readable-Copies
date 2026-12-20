@@ -43,6 +43,8 @@ If you’re reinstalling, append `--asset-root` and the quoted absolute path of 
 py -3.12 -B .tasker/scripts/setup.py --renderer "C:/Program Files/LibreOffice/program/soffice.com"
 ```
 
+If `py` is unavailable, run `python --version`. With Python 3.12, replace `py -3.12` with `python` in the setup command.
+
 Setup downloads software and models. Conversion runs locally afterward.
 See [setup and transfer](.tasker/docs/SETUP.md) for other installation options and Linux setup notes.
 

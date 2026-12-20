@@ -261,8 +261,17 @@ class LocationPolicy(unittest.TestCase):
         try:
             link.symlink_to(root / "missing")
         except OSError as exc:
-            self.skipTest("Host does not permit symlink creation: " + str(exc))
-        self.assertFalse(link.exists())
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            target = root / "missing"
+            target.mkdir()
+            subprocess.run(["cmd", "/d", "/c", "mklink", "/J", str(link), str(target)], check=True)
+            target.rmdir()
+            # Windows may reject traversal of a junction even when its target is gone.
+            self.assertFalse(target.exists())
+            self.assertTrue(link.is_junction())
+        else:
+            self.assertFalse(link.exists())
         self.assertFalse(location.component_allowed(link))
         with self.assertRaises(store.NonReady):
             store.safe(root, link, False)

@@ -855,12 +855,16 @@ def render_office(source, sink, root, slides=None):
     result = subprocess.run(command, capture_output=True, text=True, timeout=120)
     pdf_path = output / (render_source.stem + '.pdf')
     if office_pages(pdf_path, sink, slides, result.returncode) and private:
+        # LibreOffice extension caches can exceed MAX_PATH on Windows.
+        if os.name == 'nt' and profile.resolve().drive.endswith(':'):
+            profile = '\\\\?\\' + str(profile.resolve())
         shutil.rmtree(profile, ignore_errors=True)
 
 
 def relocate_pdf_images(value, markdown_path, stage):
     """Published chunks refer to immutable bundle assets, never staging URIs."""
     stage = Path(stage).resolve()
+    renamed = {}
     pieces = []
     offset = 0
     for match in re.finditer(r'(!\[[^\]]*\]\()([^\n]+?)(\))', value):
@@ -874,8 +878,15 @@ def relocate_pdf_images(value, markdown_path, stage):
             asset = Path(url2pathname(uri.path)).resolve()
         else:
             asset = (Path(markdown_path).parent / unquote(uri.path)).resolve()
+        # The published bundle path is longer than the staging path on Windows.
+        if asset in renamed:
+            asset = renamed[asset]
         if not asset.is_relative_to(stage / 'assets') or not asset.is_file():
             raise NonReady('Missing or escaped PDF image asset')
+        if os.name == 'nt' and re.fullmatch(r'image_[0-9]+_[a-f0-9]{64}\.png', asset.name):
+            short = asset.with_name(f'img-{len(renamed)}.png')
+            renamed[asset] = asset.rename(short)
+            asset = short
         relative = os.path.relpath(asset, stage / 'chunks').replace('\\', '/')
         pieces.append(match.group(1) + quote(relative, safe='/.-_') + match.group(3))
         offset = match.end()

@@ -15,6 +15,21 @@ from copies import store
 
 
 class RuntimeContracts(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows command files")
+    def test_buttons_without_py_launcher(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            scripts = root / ".tasker" / "scripts"
+            scripts.mkdir(parents=True)
+            (scripts / "launch.py").write_text("import sys; print(sys.argv[1:]); sys.exit(7)")
+            env = dict(os.environ, PATH=str(Path(sys.executable).parent))
+            for name, mode in (("Convert.cmd", "convert"), ("Clean Batch.cmd", "clean")):
+                (root / name).write_bytes((ROOT.parent / name).read_bytes())
+                result = subprocess.run([env["COMSPEC"], "/d", "/c", "call", name],
+                                        cwd=root, env=env, text=True, input="\n", capture_output=True, timeout=30)
+                self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+                self.assertIn(str([mode, "--interactive"]), result.stdout)
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

@@ -9,7 +9,7 @@ import socket
 import time
 import uuid
 from .chunks import digest_file, replace_checkpoint
-from .location import component_allowed
+from .location import component_allowed, metadata_allowed, cloud_path_authorized, REPARSE_POINT
 from . import NonReady, Deferred, Busy
 
 MISSING_JSON = object()
@@ -40,7 +40,7 @@ def read(path, *, missing=MISSING_JSON):
 def atomic(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    temporary = path.with_name(uuid.uuid4().hex + ".tmp")
     try:
         with temporary.open("x", encoding="utf-8", newline="") as stream:
             stream.write(canonical(value) + "\n")
@@ -67,6 +67,11 @@ def safe(root, path, exists=True):
             info = item.lstat()
         except FileNotFoundError:
             continue
+        # Check the new observation too. A junction can replace a checked file.
+        if getattr(info, "st_file_attributes", 0) & REPARSE_POINT or getattr(info, "st_reparse_tag", 0):
+            authorized = cloud_path_authorized(item, include_ancestors=True)
+            require(metadata_allowed(info, cloud_authorized=authorized),
+                    "Linked or unsupported reparse path refused: " + str(item))
         require(not stat.S_ISLNK(info.st_mode), "Linked or unsupported reparse path refused: " + str(item))
         require(not stat.S_ISREG(info.st_mode) or info.st_nlink == 1, "Hard-linked content refused: " + str(item))
     require(path.resolve().is_relative_to(root.resolve()), "Resolved path escapes activity")
