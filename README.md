@@ -1,8 +1,35 @@
 # AI-Readable Copies
 
-Convert PDFs, Word documents, Excel workbooks, and PowerPoint slides to Markdown locally.
-Each document gets its own folder with linked visuals, source references, and conversion notes.
-Read the files yourself or share selected results with a local AI assistant.
+Use local document conversion to turn PDFs and Office files into Markdown with linked images and source references.
+
+**Who it helps**
+
+Analysts preparing documents for review or AI tools.
+
+## Why it matters
+
+Copying text by hand can separate a chart from its source.
+
+Each document gets a folder with linked visuals and conversion notes.
+
+## Quick start
+
+Keep the hidden `.tasker` folder. Complete [setup](.tasker/docs/SETUP.md).
+
+1. Put one sample file in `Input`.
+2. Follow the batch steps below for your operating system.
+
+**Expected result**
+
+Open the Markdown copy and check a visual against the original.
+
+## Limits
+
+Check conversion notes before relying on extracted content.
+
+## Help
+
+See [Start here](START_HERE.md) for the folder layout.
 
 ## First run on Windows
 
@@ -17,7 +44,7 @@ py -3.12 -B .tasker/scripts/setup.py --renderer "C:/Program Files/LibreOffice/pr
 ```
 
 Setup downloads software and models. Conversion runs locally afterward.
-See [setup and transfer](.tasker/docs/SETUP.md) for other installation options and Debian instructions.
+See [setup and transfer](.tasker/docs/SETUP.md) for other installation options and Linux setup notes.
 
 ## Convert a batch
 
