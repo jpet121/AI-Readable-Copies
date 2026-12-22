@@ -14,10 +14,9 @@ Each document gets a folder with linked visuals and conversion notes.
 
 ## Quick start
 
-Keep the hidden `.tasker` folder. Complete [setup](.tasker/docs/SETUP.md).
-
-1. Put one sample file in `Input`.
-2. Follow the batch steps below for your operating system.
+1. Keep the hidden `.tasker` folder. Follow the [Windows instructions](#first-run-on-windows) or [Linux setup](.tasker/docs/SETUP.md).
+2. Put a sample document in `Input` and [convert a batch](#convert-a-batch).
+3. See [Start here](START_HERE.md) for the folder layout and how to update a batch.
 
 **Expected result**
 
@@ -26,10 +25,6 @@ Open the Markdown copy and check a visual against the original.
 ## Limits
 
 Check conversion notes before relying on extracted content.
-
-## Help
-
-See [Start here](START_HERE.md) for the folder layout.
 
 ## First run on Windows
 
