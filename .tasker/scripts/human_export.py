@@ -1,279 +1,205 @@
-"""Export verified generations as readable text, local assets, and provenance."""
-from pathlib import Path
-from bisect import bisect_left
-from urllib.parse import unquote, urlsplit, quote
+"""Build a self-contained export. Keep the mapping to each input block."""
+
 import hashlib
 import json
-import os
 import re
 import shutil
-import sys
-import unicodedata
+from pathlib import Path
+from urllib.parse import quote, unquote
 
-sys.dont_write_bytecode = True
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "src"))
-from copies.store import safe, bundle_ok, read, atomic, NonReady, require
-from copies.chunks import make_chunks, encoding, digest_file
+from copies.chunks import encoding
+from copies.store import NonReady, atomic, bundle_ok, digest_file, read, require, safe
 
-RESERVED = {"CON", "PRN", "AUX", "NUL", *[f"COM{i}" for i in range(1, 10)], *[f"LPT{i}" for i in range(1, 10)]}
-PART_HEADER = "# {label}\n\nPart {number} of {total}. See [Conversion Notes](Conversion%20Notes.md).\n\n"
+LINK = re.compile(r"(!\[[^\n\]]*\]\()\.\./assets/([^\n)]+)\)")
 
 
-def clean_label(filename):
-    value = Path(filename).stem.replace("_", " ").strip()
-    value = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", value)
-    value = re.sub(r"\s+", " ", unicodedata.normalize("NFC", value))
-    value = value.strip(" .")[:96].rstrip(" .") or "Untitled Document"
-    if value.split(".")[0].upper() in RESERVED:
-        value = "Document - " + value
-    return value
+def clean_label(name):
+    title = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name.rsplit(".", 1)[0]).strip(" .") or "Document"
+    if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", title.split(".")[0], re.I):
+        title = "_" + title
+    if title.casefold() in {"conversion notes", "conversion summary", "images", "details"}:
+        title += " document"
+    return title.encode("utf-16-le")[:200].decode("utf-16-le", "ignore").rstrip(" .")
 
 
-def allocate_label(base, used_labels):
-    used = {label.casefold() for label in used_labels}
-    base = clean_label(base + ".document")
-    candidate = base
-    number = 2
-    while candidate.casefold() in used:
-        suffix = f" ({number})"
-        candidate = base[:96 - len(suffix)].rstrip() + suffix
+def allocate_label(title, used):
+    occupied = {s.casefold() for s in used}
+    label = title
+    number = 1
+    while label.casefold() in occupied:
         number += 1
-    return candidate
+        label = f"{title} ({number})"
+    return label
 
 
-def _fragments(block, encoder, budget):
-    text = block["text"]
-    spans = [(-1, -1), *((match.start(), match.end()) for match in re.finditer(r'!\[[^\]\n]*\]\(([^\n]+?)\)', text))]
-    start = 0
-    number = 0
-    while start < len(text):
-        end = min(len(text), start + 16000)
-        low, high = end, end
-        if len(encoder.encode(text[start:end], disallowed_special=())) > budget:
-            low = start + 1
-        while low < high:
-            middle = (low + high + 1) // 2
-            if len(encoder.encode(text[start:middle], disallowed_special=())) <= budget:
-                low = middle
-            else:
-                high = middle - 1
-        end = low
-        left, right = spans[bisect_left(spans, (end,)) - 1]
-        if left < end < right:
-            end = left if left > start else right
-        require(len(encoder.encode(text[start:end], disallowed_special=())) <= budget,
-                "One image reference cannot fit export part budget")
-        require(end > start, "Cannot split export text safely")
-        fragment = {**block, "id": block["id"] + ":export:" + str(number),
-                    "text": text[start:end], "original_block_id": block["id"],
-                    "original_text_start": start}
-        yield fragment
-        number += 1
-        start = end
-
-
-def _copy_asset(assets, images, target, asset_map, page_counts):
-    parsed = urlsplit(target)
-    require(not any((parsed.scheme, parsed.netloc, parsed.query, parsed.fragment)), "Unexpected nonlocal image reference")
-    value = unquote(parsed.path)
-    require(value.startswith("../assets/"), "Unexpected image path: " + target)
-    relative = value[len("../assets/"):]
-    path = Path(relative)
-    require(not any((path.is_absolute(), ".." in path.parts, ":" in relative, "\\" in relative)), "Escaping image path refused")
-    source = safe(assets, assets / path)
-    require(source.is_file(), "Missing/escaping image")
-    require(source.resolve().is_relative_to(assets.resolve()), "Missing/escaping image")
-    key = path.as_posix()
-    if key not in asset_map:
-        match = re.match(r"page-(\d+)(?:/|\.)", key)
-        page = int(match.group(1)) if match else None
-        if page is not None and "/" not in key:
-            name = f"Page {page:05}{source.suffix.lower()}"
-        else:
-            number = page_counts.get(page, 0) + 1
-            page_counts[page] = number
-            name = f"Image {len(asset_map) + 1:05}"
-            if page is not None:
-                name = f"Page {page:05} - Image {number:02}"
-            name += source.suffix.lower()
-        destination = images / name
-        require(not destination.exists(), "Image-name collision")
-        shutil.copy2(source, destination)
-        require(digest_file(source) == digest_file(destination), "Export image copy failed verification")
-        asset_map[key] = "images/" + name
-    return quote(asset_map[key], safe="/")
-
-
-def _export_text(bundle, stage, label, token_limit, ceiling):
-    transformed = stage / "Details/blocks.jsonl"
-    expected = hashlib.sha256()
-    asset_map = {}
-    page_counts = {}
-    encoder = encoding()
-    with (bundle / "blocks.jsonl").open(encoding="utf-8") as source, transformed.open("w", encoding="utf-8", newline="") as output:
-        for line in source:
-            block = json.loads(line)
-            block["text"] = re.sub(r'(!\[[^\]\n]*\]\()([^\n]+?)(\))',
-                lambda match: match[1] + _copy_asset(bundle / "assets", stage / "images", match[2], asset_map, page_counts) + match[3], block["text"])
-            expected.update(block["text"].encode())
-            for fragment in _fragments(block, encoder, ceiling - 64):
-                output.write(json.dumps(fragment, ensure_ascii=False) + "\n")
-    work = stage.parent / (stage.name + "-split")
-    total = make_chunks(transformed, work / "chunks", ceiling)["chunk_count"]
-    parts = []
-    actual = hashlib.sha256()
-    with (work / "chunks.jsonl").open(encoding="utf-8") as source, (stage / "Details/parts.jsonl").open("w", encoding="utf-8") as index:
-        for number, line in enumerate(source, 1):
-            item = json.loads(line)
-            with (work / item["path"]).open(encoding="utf-8", newline="") as chunk_file:
-                value = chunk_file.read()
-            body = value[item["header_chars"]:]
-            filename = label + (f" - Part {number:02}" if total > 1 else "") + ".md"
-            header = PART_HEADER.format(label=label, number=number, total=total)
-            text = header + body
-            count = len(encoder.encode(text, disallowed_special=()))
-            require(count <= token_limit, "Final titled Markdown exceeds token limit; stage retained")
-            (stage / filename).write_text(text, encoding="utf-8", newline="")
-            actual.update(body.encode())
-            item.update(path=filename, tokens=count, header_chars=len(header), sha256=digest_file(stage / filename))
-            index.write(json.dumps(item, ensure_ascii=False) + "\n")
-            parts.append({"path": filename, "tokens": count})
-    require(actual.hexdigest() == expected.hexdigest(), "Export parts failed exact transformed-body reconstruction")
-    return parts, actual.hexdigest(), asset_map
-
-
-def _append_sidecars(notes, sidecars):
-    notes.extend(["## Supporting data", ""])
-    descriptions = {"feature-inventory.jsonl": "Located content inventory: omissions, hidden-content handling, and review findings",
-                    "result.json": "Extraction result and limitations summary" +
-                                   (" (see Content Inventory for individual findings)" if "feature-inventory.jsonl" in sidecars else ""),
-                    "cells.jsonl": "Canonical workbook cells, formulas, recorded results and definitions"}
-    for original, relative in sidecars.items():
-        notes.append("- [" + descriptions[original] + "](" + quote(relative, safe="/") + ").")
-    if "cells.jsonl" in sidecars:
-        notes.extend(["", "Treat workbook results as recorded/cached or unavailable, not freshly recalculated.",
-                      "Read relevant addressed ranges in Workbook Cells.jsonl; the entire file is not a single 200K-token chunk."])
-    notes.append("")
-
-
-def _conversion_notes(label, input_name, entry, historical, sidecars, quality_notes):
-    status = "previously converted, preserved historical result" if historical else entry["status"]
-    notes = ["# Conversion Notes — " + label, "",
-             "Read numbered Markdown parts in order. Keep local image files beside the text; image links resolve within this folder.", "",
-             "Open the [original Input copy](../../Input/" + quote(input_name, safe="") + "). Format: " + Path(input_name).suffix.lower().lstrip(".").upper() + ".", "",
-             "Status: " + status + ".", "", "Saved engine state: " + entry["status"] + ".", "",
-             "Distinguish structural completeness from text and visual fidelity. Compare uncertain material with the original or linked visuals.", "",
-             "Read exported text as the saved extracted blocks, with readable image paths and part headings.",
-             "Inspect page/slide images for exact code, tables, diagrams, formatting, and wording absent from searchable text.", ""]
-    if sidecars:
-        _append_sidecars(notes, sidecars)
-    if entry.get("reason"):
-        notes.extend(["Saved limitations: " + entry["reason"], ""])
-    if quality_notes:
-        notes.extend(["## Recorded original-versus-output findings", ""])
-        notes.extend("- PDF page " + str(item["page"]) + ": " + item["finding"] for item in quality_notes)
-        notes.append("")
-    notes.extend(["Find source/profile identifiers and technical provenance in Details.",
-                  "Treat historical exports as preserved results, without fresh preparation under the current engine profile.",
-                  "Keep originals, previous generations, and checkpoints preserved.", ""])
-    return "\n".join(notes)
-
-
-def _export_record(root, activity, entry, stage, label, input_name, historical, parts, asset_map, sidecars, body_digest, token_limit):
-    record = {
-        "schema": 1,
-        "packaging_version": 3,
-        "label": label,
-        "input_name": input_name,
-        "source_sha256": entry["sha256"],
-        "source_extension": Path(input_name).suffix.lower(),
-        "engine_activity": activity.relative_to(root).as_posix(),
-        "engine_source": entry["path"],
-        "engine_bundle": entry["bundle"],
-        "engine_profile": entry["profile"],
-        "engine_status": entry["status"],
-        "historical": historical,
-        "parts": parts,
-        "images": len(asset_map),
-        "image_map": asset_map,
-        "sidecars": sidecars,
-        "transformed_body_sha256": body_digest,
-        "token_limit": token_limit,
-    }
-    atomic(stage / "Details/provenance.json", record)
-    def scan_failed(error):
-        raise error
-
-    record["files"] = {}
-    for base, _, names in os.walk(stage, onerror=scan_failed):
-        for name in names:
-            path = Path(base) / name
-            if path.is_file():
-                record["files"][path.relative_to(stage).as_posix()] = digest_file(path)
-    atomic(stage / "Details/export.json", record)
-    return record
-
-
-def export_book(root, activity, entry, stage, label, input_name, *, historical=False, token_limit=200000, quality_notes=None):
-    root, activity, stage = Path(root), Path(activity), Path(stage)
-    if not 128 <= token_limit <= 200000:
-        raise ValueError("Export token limit must be128..200000")
-    require(bool(label), "Invalid output book label")
-    require(len(label) <= 96, "Invalid output book label")
-    require(label == label.strip(" ."), "Invalid output book label")
-    require(not re.search(r'[<>:"/\\|?*\x00-\x1f]', label), "Invalid output book label")
-    require(label.split(".")[0].upper() not in RESERVED, "Invalid output book label")
-    require(not stage.exists(), "Preserve existing export stage")
-    stage.mkdir(parents=True)
-    (stage / "Details").mkdir()
-    (stage / "images").mkdir()
-    require(bundle_ok(activity, entry), "Saved conversion integrity failed; preserved without export")
-    bundle = safe(activity, activity / entry["bundle"])
-    reserve_header = PART_HEADER.format(label=label, number=999999999, total=999999999)
-    reserve = len(encoding().encode(reserve_header, disallowed_special=())) + 64
-    ceiling = token_limit - reserve
-    require(ceiling >= 96, "Title/header cannot fit requested text budget")
-    parts, actual, asset_map = _export_text(bundle, stage, label, token_limit, ceiling)
-    sidecars = {}
-    names = [("feature-inventory.jsonl", "Details/Content Inventory.jsonl"),
-             ("result.json", "Details/Extraction Result.json"), ("cells.jsonl", "Workbook Cells.jsonl")]
-    for original, relative in names:
-        source = safe(bundle, bundle / original, False)
-        if not source.exists():
-            require(original != "cells.jsonl" or Path(input_name).suffix.lower() != ".xlsx",
-                    "Workbook canonical cell data is missing; output was not published")
-            continue
-        destination = stage / relative
-        shutil.copy2(source, destination)
-        require(digest_file(source) == digest_file(destination), "Document sidecar copy failed verification")
-        sidecars[original] = relative
-    notes = _conversion_notes(label, input_name, entry, historical, sidecars, quality_notes)
-    (stage / "Conversion Notes.md").write_text(notes, encoding="utf-8")
-    return _export_record(root, activity, entry, stage, label, input_name, historical, parts, asset_map, sidecars, actual, token_limit)
+def files(folder):
+    result = {}
+    for path in folder.rglob("*"):
+        safe(folder, path)
+        name = path.relative_to(folder).as_posix()
+        if path.is_file() and name != "Details/export.json":
+            result[name] = digest_file(path)
+    return result
 
 
 def export_matches(root, folder, record):
-    folder = Path(folder)
-    if not folder.is_dir():
-        return False
     try:
         safe(root, folder)
-        export = safe(root, folder / "Details/export.json")
-        require(read(export) == record, "Export metadata differs from its saved record")
-        expected = {**record["files"], "Details/export.json": digest_file(export)}
-        actual = {}
-        def scan_failed(error):
-            raise error
-
-        for base, directories, files in os.walk(folder, followlinks=False, onerror=scan_failed):
-            for name in directories:
-                safe(root, Path(base) / name)
-            for name in files:
-                relative = (Path(base) / name).relative_to(folder).as_posix()
-                path = safe(root, Path(base) / name)
-                require(relative in expected, "Export contains an added file")
-                actual[relative] = digest_file(path)
-        return actual == expected
-    except (OSError, ValueError, NonReady):
+        return files(folder) == record["files"] and read(folder / "Details/export.json") == record
+    except (OSError, NonReady, KeyError, ValueError):
         return False
+
+
+class Export:
+    def __init__(self, stage, bundle, label, limit):
+        self.stage, self.bundle, self.label, self.limit = stage, bundle, label, limit
+        self.parts = []
+        self.images = {}
+        self.body = hashlib.sha256()
+        self.encoder = encoding()
+        self.text = ""
+        self.segments = []
+        self.header = f"# {label}\n\n[Conversion Notes](Conversion%20Notes.md)\n\n"
+        require(32 <= limit <= 200000, "Invalid token limit")
+
+    def image(self, match):
+        key = unquote(match[2])
+        source = safe(self.bundle / "assets", self.bundle / "assets" / key)
+        if key not in self.images:
+            page = re.match(r"page-(\d+)", key)
+            number = len(self.images) + 1
+            prefix = f"Page {page[1]}" if page else f"Image {number:05}"
+            target = self.stage / "images" / (prefix + source.suffix)
+            if target.exists():
+                target = target.with_name(f"{prefix} - Image {number}{source.suffix}")
+            target.parent.mkdir(exist_ok=True)
+            shutil.copyfile(source, target)
+            self.images[key] = target.relative_to(self.stage).as_posix()
+        return match[1] + quote(self.images[key]) + ")"
+
+    def commit(self, index):
+        if not self.text:
+            return
+        number = len(self.parts) + 1
+        file = self.label + ("" if number == 1 else f" - {number:05}") + ".md"
+        data = self.header + self.text
+        tokens = len(self.encoder.encode_ordinary(data))
+        require(tokens <= self.limit, "Part exceeds token limit")
+        (self.stage / file).write_bytes(data.encode())
+        self.parts.append(dict(path=file, tokens=tokens))
+        record = dict(
+            path=file,
+            tokens=tokens,
+            header_chars=len(self.header),
+            segments=self.segments,
+            sha256=digest_file(self.stage / file),
+        )
+        print(json.dumps(record), file=index)
+        self.text = ""
+        self.segments = []
+
+    def add(self, block, index):
+        body = block["text"]
+        self.body.update(body.encode())
+        pos = 0
+        while pos < len(body):
+            end = min(pos + 8192, len(body))
+            while end > pos and not self.fits(body[pos:end]):
+                end = (pos + end) // 2
+            for match in re.finditer(r"!\[[^\n\]]*\]\([^)]+\)", body[pos:]):
+                if match.start() < end - pos < match.end():
+                    end = pos + match.start()
+                    break
+            if end == pos or len(self.segments) >= 2048:
+                require(self.text, "Image link or title too long")
+                self.commit(index)
+                continue
+            self.segments.append(
+                dict(
+                    block_id=block["id"],
+                    source_start=pos,
+                    source_end=end,
+                    chunk_start=len(self.text),
+                    chunk_end=len(self.text) + end - pos,
+                    locator=block["locator"],
+                    kind=block["kind"],
+                    continued=pos > 0 or end < len(body),
+                )
+            )
+            self.text += body[pos:end]
+            pos = end
+            if end < len(body):
+                self.commit(index)
+
+    def fits(self, fragment):
+        candidate = self.header + self.text + fragment
+        return (
+            len(candidate.encode()) <= self.limit
+            or len(self.encoder.encode_ordinary(candidate)) <= self.limit
+        )
+
+    def transform(self):
+        details = self.stage / "Details"
+        with (
+            (self.bundle / "blocks.jsonl").open(encoding="utf8") as src,
+            (details / "blocks.jsonl").open("w", encoding="utf8") as dst,
+            (details / "parts.jsonl").open("w", encoding="utf8") as index,
+        ):
+            for row in src:
+                block = json.loads(row)
+                block.update(
+                    original_block_id=block["id"],
+                    original_text_start=0,
+                    text=LINK.sub(self.image, block["text"]),
+                )
+                require("../assets/" not in block["text"], "Unresolved image")
+                print(json.dumps(block), file=dst)
+                self.add(block, index)
+            self.commit(index)
+        require(self.parts, "No readable text")
+
+
+def export_book(root, activity, entry, stage, label, input_name, *, historical=False, token_limit=200000):
+    require(bundle_ok(activity, entry), "Bundle failed validation")
+    bundle = safe(activity, activity / entry["bundle"])
+    safe(root, stage, False)
+    details = stage / "Details"
+    details.mkdir(parents=True)
+    job = Export(stage, bundle, label, token_limit)
+    job.transform()
+    ext = Path(input_name).suffix.lower()
+    for key, file in [
+        ("feature-inventory.jsonl", "Content Inventory.jsonl"),
+        ("result.json", "Extraction Result.json"),
+    ]:
+        shutil.copyfile(bundle / key, details / file)
+    status = "historical" if historical else entry["status"]
+    note = f"# Conversion Notes\n\nStatus: {status}. Format: {ext[1:].upper()}.\n\n[Source](../../Input/{quote(input_name)})\n"
+    note += "\n[Content inventory](Details/Content%20Inventory.jsonl) · [Extraction details](Details/Extraction%20Result.json)\n"
+    note += "Review tables, images and OCR against the original. Links can point to a newer input. Compare SHA-256 with Details/provenance.json.\n"
+    note += "\n".join(read(bundle / "result.json")["limitations"])
+    if ext == ".xlsx":
+        require((bundle / "cells.jsonl").is_file(), "Workbook canonical cell data is missing")
+        shutil.copyfile(bundle / "cells.jsonl", stage / "Workbook Cells.jsonl")
+        note += "\n[Workbook cells](Workbook%20Cells.jsonl) were not freshly recalculated."
+    (stage / "Conversion Notes.md").write_text(note, encoding="utf8")
+    record = dict(
+        schema=1,
+        label=label,
+        parts=job.parts,
+        input_name=input_name,
+        source_extension=ext,
+        source_sha256=entry["sha256"],
+        engine_profile=entry["profile"],
+        engine_status=entry["status"],
+        engine_bundle=entry["bundle"],
+        historical=historical,
+        images=len(job.images),
+        image_map=job.images,
+        transformed_body_sha256=job.body.hexdigest(),
+        token_limit=token_limit,
+    )
+    atomic(details / "provenance.json", record)
+    record["files"] = files(stage)
+    atomic(details / "export.json", record)
+    return record

@@ -1,56 +1,33 @@
-# Working with a batch
+# Convert a local batch
 
-[Set up the app](README.md#first-run-on-windows) before converting your first file.
+Use a new, nonsynced folder with a short path. Keep your existing installation and its data separate.
+Complete [setup](.tasker/docs/SETUP.md) before using the buttons.
 
-## Add or update documents
+1. Copy a PDF, DOCX, XLSX or PPTX file directly into Input. Close the source application.
+2. On Windows, open **Convert.cmd**. On Debian, run `./Convert.sh`.
+3. Read **Output/Conversion Summary.md**. Open each Read link. For a long document, read the numbered parts in order.
+4. Compare the copy with the original, especially tables, scans, diagrams and speaker notes. Check Conversion Notes and the content inventory for omissions.
+5. Save the whole output folder with its images and original. Workbook Cells.jsonl keeps the addresses, formulas, formats and recorded results. No formula is recalculated.
 
-Put PDF, DOCX, XLSX, and PPTX files directly in `Input`. Create the folder if needed.
-Close open Office files. The converter skips temporary Office lock files and reports unsupported formats and subfolders.
+To update a document, save the prior original and its output first. Reuse the same input name, then run Convert.
+If you edit an output, rename that folder before asking for a replacement. Keep personal notes outside generated files.
+A relative link can point at a newer source. Check the original against source_sha256 in Details/provenance.json.
+Keep historical copies separate from current work.
 
-Use the same filename to replace a version. A different filename starts a separate document.
-Files such as `Budget.pdf` and `Budget.xlsx` get distinct output labels.
+## If something stops
 
-Double-click **Convert.cmd** and keep the window open.
-Run it again to reuse verified exports or continue from saved progress.
-
-## Read the results
-
-Start with `Output/Conversion Summary.md`. Check each document’s status before relying on it.
-Open the named folder and read the titled Markdown file or its numbered parts in order.
-Review **Conversion Notes.md** for missing content and compare uncertain text or diagrams with the original.
-For spreadsheets, inspect the relevant ranges in **Workbook Cells.jsonl**. The converter does not recalculate formulas.
-
-### Retry a partial conversion
-
-**Converted with notes** means you should check for omissions. Exit code 10 means the batch needs attention.
-Convert can reuse a partial export even after you fix setup. To retry without disturbing the original history:
-
-1. Extract a fresh app into another local folder. Keep the current app intact.
-2. Prepare the [setup command](.tasker/docs/SETUP.md). The default may reuse installed software.
-3. Add `--asset-root` and a quoted absolute path to a new, empty directory outside both apps. Run the command from the new app.
-4. Copy only the affected original into the new app’s empty `Input`. Run Convert and compare both summaries and notes.
-
-### Preserve edits
-
-Keep personal notes outside generated folders. Rename an edited folder before requesting a replacement.
-The new summary links to preserved summary edits. See [recovery](.tasker/docs/RECOVERY.md) for conflicts and interruptions.
-
-## Large files
-
-When prompted, approve only the exact file version shown.
-Check the size and limits before approving. A changed or removed version loses its approval when detected.
-Each run allows up to twelve processing passes per document, each lasting up to ten minutes.
-Copying and export can take additional time. Follow the summary if another run is needed.
+Exit 10 means review the summary. Exit 20 means correct setup or arguments.
+Keep Input, Output and the entire .tasker folder. Correct the reported problem, then run Convert again.
+The app keeps completed work and checks revisions before reuse. Large jobs may need another run.
+Files over 50,000,000,000 bytes require your approval for that exact version. You can decline.
+Each run allows up to 12 processing passes per source. Each pass defaults to 600 seconds.
+For previous versions, conflicts or locks, see [recovery](.tasker/docs/RECOVERY.md).
 
 ## Finish and clean up
 
-1. Save your originals and move complete output folders to permanent storage outside the app.
-2. Check that the Markdown opens and its image links work. Keep notes, details, and workbook files together.
-3. Manually empty `Input` and `Output`, including the conversion summary. Stop active conversions and watchers.
-4. Double-click **Clean Batch.cmd**. Review the retained file count and size.
-5. Type `CLEAN` only when you can discard the working copies, saved progress, staging files, and batch history.
-
-Cleanup is optional. Skip it if you still need to resume the batch.
-If interrupted, run Clean Batch again before converting more files.
-
-On Unix, use `./Convert.sh` and `./"Clean Batch.sh"` after [native setup](.tasker/docs/SETUP.md).
+**Clean Batch permanently deletes retained snapshots, conversion progress and ordinary batch history.**
+Back up all your originals and entire exported folders outside this app. Verify those copies.
+Move the contents of Input and Output elsewhere yourself. Leave both directories empty.
+Close running activities. On Windows open **Clean Batch.cmd**. On Debian run `./"Clean Batch.sh"`.
+Only type CLEAN after checking the displayed scope. No documents are removed from Input or Output by that command.
+If cleanup stops, keep both folders empty and rerun Clean Batch before conversion.

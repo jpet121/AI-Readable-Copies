@@ -12,3 +12,6 @@
 .gitattributes export-ignore
 .gitignore export-ignore
 .tasker/tests export-ignore
+
+.tasker/README.md export-ignore
+.tasker/docs/VERIFICATION.md export-ignore

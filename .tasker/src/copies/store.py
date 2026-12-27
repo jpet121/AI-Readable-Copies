@@ -1,304 +1,277 @@
-"""Coordinate committed catalogs, bounded fingerprints, and local process locks."""
-from pathlib import Path
-from contextlib import contextmanager
+"""Checks for local reads and durable publication."""
+
 import hashlib
-import stat
 import json
 import os
 import socket
+import stat
+import sys
 import time
 import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import Busy, Deferred, NonReady
 from .chunks import digest_file, replace_checkpoint
-from .location import component_allowed, metadata_allowed, cloud_path_authorized, REPARSE_POINT
-from . import NonReady, Deferred, Busy
-
-MISSING_JSON = object()
+from .location import cloud_path_authorized, component_allowed, metadata_allowed
 
 
-def require(condition, message):
-    if not condition:
+def require(value, message):
+    if not value:
         raise NonReady(message)
 
 
 def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
 
 def signature(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
-def read(path, *, missing=MISSING_JSON):
+def read(path, *, missing=...):
     try:
-        return json.loads(Path(path).read_text(encoding="utf-8"))
+        return json.loads(Path(path).read_bytes())
     except FileNotFoundError:
-        if missing is MISSING_JSON:
+        if missing is ...:
             raise
         return missing
 
 
 def atomic(path, value):
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(uuid.uuid4().hex + ".tmp")
+    path.parent.mkdir(exist_ok=True, parents=True)
+    work = path.with_name(uuid.uuid4().hex + ".tmp")
+    with work.open("xb") as stream:
+        stream.write(canonical(value).encode())
+        stream.flush()
+        os.fsync(stream.fileno())
     try:
-        with temporary.open("x", encoding="utf-8", newline="") as stream:
-            stream.write(canonical(value) + "\n")
-            stream.flush()
-            os.fsync(stream.fileno())
-        replace_checkpoint(temporary, path)
+        replace_checkpoint(work, path)
     finally:
-        if temporary.exists():
-            temporary.unlink()
+        work.unlink(missing_ok=True)
 
 
 def safe(root, path, exists=True):
-    root = Path(root).absolute()
-    path = Path(path).absolute()
-    require(".." not in path.parts, "Parent traversal refused")
-    require(".." not in root.parts, "Parent traversal refused")
-    require(path.is_relative_to(root), "Path escapes activity")
-    suffix = path.relative_to(root).parts
-    ancestors = [*reversed(root.parents), root]
-    components = [root.joinpath(*suffix[:index]) for index in range(1, len(suffix) + 1)]
-    for item in ancestors + components:
-        require(component_allowed(item, include_ancestors=True), "Linked or unsupported reparse path refused: " + str(item))
+    root, path = Path(root).absolute(), Path(path).absolute()
+    require(".." not in path.parts and path.is_relative_to(root), "Path escapes workspace")
+    for node in (*reversed(path.parents), path):
+        reason = "Linked or unsupported path: " + str(node)
+        require(component_allowed(node, include_ancestors=True), reason)
         try:
-            info = item.lstat()
+            info = node.lstat()
         except FileNotFoundError:
             continue
-        # Check the new observation too. A junction can replace a checked file.
-        if getattr(info, "st_file_attributes", 0) & REPARSE_POINT or getattr(info, "st_reparse_tag", 0):
-            authorized = cloud_path_authorized(item, include_ancestors=True)
-            require(metadata_allowed(info, cloud_authorized=authorized),
-                    "Linked or unsupported reparse path refused: " + str(item))
-        require(not stat.S_ISLNK(info.st_mode), "Linked or unsupported reparse path refused: " + str(item))
-        require(not stat.S_ISREG(info.st_mode) or info.st_nlink == 1, "Hard-linked content refused: " + str(item))
-    require(path.resolve().is_relative_to(root.resolve()), "Resolved path escapes activity")
+        require(not stat.S_ISLNK(info.st_mode) and not node.is_junction(), reason)
+        # A reparse point may have replaced a previously checked path component.
+        if not metadata_allowed(info, cloud_authorized=False):
+            approved = cloud_path_authorized(node, include_ancestors=True)
+            require(metadata_allowed(info, cloud_authorized=approved), reason)
+        require(not stat.S_ISREG(info.st_mode) or info.st_nlink == 1, "Hard-linked file")
+    require(path.resolve().is_relative_to(root.resolve()), "Resolved path outside workspace")
     require(not exists or path.exists(), "Missing path: " + str(path))
     return path
 
 
 def stamp(path):
-    info = path.stat()
-    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+    s = Path(path).stat()
+    return [s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns]
 
 
 def fingerprint(path, deadline=None):
-    before = stamp(path)
-    hasher = hashlib.sha256()
-    with path.open("rb") as stream:
-        for piece in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-            if deadline is not None and time.monotonic() > deadline:
-                raise Deferred("Source checking time budget reached; defer and resume later")
-            hasher.update(piece)
-    require(stamp(path) == before, "Source changed while fingerprinting")
-    return {"sha256": hasher.hexdigest(), "stat": before, "bytes": before[2]}
+    version = stamp(path)
+    try:
+        sha = digest_file(path, deadline)
+    except TimeoutError as error:
+        raise Deferred("Retry source checking") from error
+    require(version == stamp(path), "File changed during verification")
+    return dict(stat=version, bytes=version[2], sha256=sha)
+
+
+def _runtime_identity(path, sha):
+    require(
+        all(component_allowed(x, include_ancestors=True) for x in (*path.parents, path)),
+        "Installed file has an alias or unsupported reparse point",
+    )
+    require(path.is_file() and path.stat().st_nlink == 1, "Installed file unavailable or aliased")
+    require(digest_file(path) == sha, "Installed file identity changed")
+
+
+def validated_runtime_settings():
+    base = Path(__file__).resolve().parents[2]
+    pointer = safe(base, base / "runtime.json", False)
+    if not pointer.exists():
+        return dict(
+            asset_root=base,
+            model_root=base / "models",
+            python=Path(sys.executable),
+            renderer=base / "tools/LibreOffice/program/soffice.com",
+        )
+    try:
+        config = read(pointer)
+        paths = {key: Path(config[key]) for key in ("python", "renderer", "asset_root", "model_root")}
+        hashes = [config[key + "_sha256"] for key in ("python", "renderer", "model_manifest")]
+        if type(config["schema"]) != int or config["schema"] != 1 or not all(type(h) == str for h in hashes):
+            raise ValueError
+    except (ValueError, TypeError, KeyError) as exc:
+        raise NonReady("Invalid settings, run deliberate setup again") from exc
+    require(
+        all(p.is_absolute() and ".." not in p.parts for p in paths.values()), "Invalid installed runtime path"
+    )
+    base = paths["asset_root"]
+    exe = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    require(
+        paths["python"] == base / ".venv" / exe and paths["model_root"] == base / "models",
+        "Wrong software root",
+    )
+    for item, sha in zip((paths["python"], paths["renderer"], base / "models/MANIFEST.json"), hashes):
+        _runtime_identity(item, sha)
+    return paths
+
+
+def clean_guard(path, cleanup):
+    if not cleanup and path.parent.parts[-3:] == ("activities", "easy-button-library", ".runtime"):
+        require(
+            not (path.parents[3] / ".runtime/human/cleanup.pending.json").exists(),
+            "Finish interrupted cleanup first",
+        )
 
 
 @contextmanager
 def lock(path, timeout=30, deadline=None, *, cleanup=False):
     path = Path(path)
-    library = path.parent.parts[-3:] == ('activities', 'easy-button-library', '.runtime')
-    def check_cleanup():
-        if not cleanup and library:
-            require(not (path.parents[3] / '.runtime/human/cleanup.pending.json').exists(),
-                    'Cleanup interrupted or in progress. Finish cleanup first.')
-    check_cleanup()
-    path.parent.mkdir(parents=not library, exist_ok=True)
-    budget_end = float('inf') if deadline is None else deadline
-    wait_end = min(time.monotonic() + timeout, budget_end)
-    identity = {"host": socket.gethostname(), "pid": os.getpid(), "id": uuid.uuid4().hex}
+    safe(path.parent, path, False)
+    clean_guard(path, cleanup)
+    path.parent.mkdir(exist_ok=True)
+    stop = time.monotonic() + timeout
+    owner = dict(pid=os.getpid(), host=socket.gethostname(), id=uuid.uuid4().hex)
     while True:
-        if time.monotonic() >= budget_end:
-            raise Deferred("Lock acquisition wait budget reached; retry without changing the active owner")
+        now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            raise Deferred("Lock deadline reached")
         try:
-            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            handle = path.open("xb")
+            break
         except FileExistsError:
-            if time.monotonic() >= wait_end:
-                raise Busy("Active/busy or interrupted lock; inspect lock-status; confirm a dead local owner: " + path.name)
-            time.sleep(max(0, min(.05, wait_end - time.monotonic())))
-            continue
-        with os.fdopen(descriptor, "wb") as stream:
-            stream.write(canonical(identity).encode())
-            stream.flush()
-            os.fsync(stream.fileno())
-        break
+            if now >= stop:
+                raise Busy(f"Check lock-status for {path.name}")
+            time.sleep(min(0.04, stop - now))
+    with handle:
+        handle.write(canonical(owner).encode())
+        handle.flush()
+        os.fsync(handle.fileno())
     try:
-        check_cleanup()
+        clean_guard(path, cleanup)
         yield
     finally:
-        if path.exists() and read(path) == identity:
+        if read(path, missing=None) == owner:
             path.unlink()
 
 
-def _read_catalog_json(path):
-    try:
-        return read(path)
-    except (ValueError, RecursionError) as exc:
-        raise NonReady("Invalid committed catalog JSON; preserve data and recover verified catalog") from exc
+def index_text(rows):
+    yield "# Activity file index\n\nCheck freshness before using a copy.\n"
+    for item in rows:
+        yield f"- {item['path']} ({item['status']}) revision {item['revision']} at {item.get('checked_at')}"
+        yield f"  {item.get('sha256', 'unverified')} {item.get('description', '')} {item.get('profile', '')}"
+        yield "  " + item.get("reason", "")
+        from urllib.parse import quote
 
-
-def unpublished_initial_catalog(activity):
-    if any(safe(activity, activity / "ai/sources").iterdir()):
-        return False
-    catalogs = safe(activity, activity / "ai/catalogs").iterdir()
-    first = next(catalogs, None)
-    if first is None:
-        return True
-    if next(catalogs, None) is not None or not first.name.startswith("00000001-"):
-        return False
-    manifest = _read_catalog_json(safe(activity, first / "manifest.json"))
-    return _empty_manifest_matches(manifest, activity, first)
-
-
-def _empty_manifest_matches(manifest, activity, first):
-    return (isinstance(manifest, dict) and manifest.get("schema") == 1
-            and manifest.get("counter") == 1 and manifest.get("sources") == {}
-            and manifest.get("index_sha256") == digest_file(safe(activity, first / "FILES.md")))
-
-
-def load_catalog(activity, *, preparing=False):
-    activity = Path(activity)
-    pointer = safe(activity, activity / "CURRENT.json", False)
-    if not pointer.exists():
-        if preparing:
-            require(unpublished_initial_catalog(activity),
-                    "Missing CURRENT.json; restore the verified catalog pointer before preparation")
-        return {"schema": 1, "counter": 0, "sources": {}, "created_at": time.time()}
-    selected = _read_catalog_json(pointer)
-    require(isinstance(selected, dict) and all(isinstance(selected.get(key), str) and selected[key] for key in ("manifest", "sha256")), "Invalid committed catalog pointer")
-    manifest = safe(activity, activity / selected["manifest"])
-    require(digest_file(manifest) == selected["sha256"], "Committed catalog integrity failed; preserve data and recover verified catalog")
-    result = _read_catalog_json(manifest)
-    require(isinstance(result, dict), "Invalid committed catalog manifest")
-    sources = result.get("sources")
-    require(isinstance(sources, dict), "Invalid committed catalog sources")
-    for entry in sources.values():
-        if not isinstance(entry, dict):
-            raise NonReady("Invalid committed catalog sources")
-    index = safe(activity, manifest.parent / "FILES.md")
-    require(digest_file(index) == result.get("index_sha256"), "Committed index edited or damaged")
-    return result
+        yield "  [Original](../../../originals/" + quote(item["path"]) + ")"
+        if item.get("bundle") and item.get("status") in ("partial", "ready"):
+            yield f"  [Read](../../../{item['bundle']}/content.md)"
 
 
 def commit(activity, catalog):
-    """Require publication ownership from latest load through pointer replacement."""
-    activity = Path(activity)
-    catalog["counter"] += 1
-    catalog["created_at"] = time.time()
-    name = f"{catalog['counter']:08}-{uuid.uuid4().hex[:12]}"
-    destination = safe(activity, activity / "ai/catalogs" / name, False)
-    destination.mkdir(parents=True)
-    with (destination / "FILES.md").open("w", encoding="utf-8") as stream:
-        stream.write("# Activity file index\n\nCurrentness is bounded to recorded source checks. Quality is a separate claim.\n\n")
-        for source_id, entry in sorted(catalog["sources"].items()):
-            stream.write(f"- **{entry['path']}** — {entry['status']}; source {entry.get('sha256', 'not fingerprinted')[:12]}; ")
-            stream.write(f"desired revision {entry['revision']}; last check {entry.get('checked_at')}. ")
-            if entry.get("description"):
-                stream.write("Source-derived description (data): " + json.dumps(entry["description"], ensure_ascii=False) + ". ")
-            if entry.get("bundle"):
-                relative = os.path.relpath(activity / entry["bundle"] / "content.md", destination).replace("\\", "/")
-                stream.write(f"[AI copy]({relative}); generation {Path(entry['bundle']).name}. ")
-            if entry.get("last_good"):
-                stream.write("Historical last-good copy retained; not current. ")
-            if entry.get("reason"):
-                stream.write("Next action / limitation: " + entry["reason"])
-            stream.write("\n")
-    catalog["index_sha256"] = digest_file(destination / "FILES.md")
-    atomic(destination / "manifest.json", catalog)
-    pointer = {"schema": 1, "manifest": (destination / "manifest.json").relative_to(activity).as_posix(),
-               "sha256": digest_file(destination / "manifest.json")}
-    atomic(activity / "CURRENT.json", pointer)
-    return read(activity / "CURRENT.json")
+    catalog.update(counter=catalog["counter"] + 1, created_at=time.time())
+    folder = safe(activity, activity / "ai/catalogs" / uuid.uuid4().hex, False)
+    folder.mkdir()
+    index = folder / "FILES.md"
+    index.write_text("\n".join(index_text(catalog["sources"].values())), encoding="utf8")
+    catalog["index_sha256"] = digest_file(index)
+    file = folder / "manifest.json"
+    atomic(file, catalog)
+    ref = dict(schema=1, manifest=file.relative_to(activity).as_posix(), sha256=digest_file(file))
+    atomic(activity / "CURRENT.json", ref)
+    return ref
 
 
-def validate_bundle_members(base, manifest, deadline):
-    seen = set()
-    index_path = base / "files.jsonl"
-    require(digest_file(index_path, deadline) == manifest["files_index_sha256"], "Bundle file index changed")
-    with index_path.open(encoding="utf-8") as index:
-        for line in index:
-            if deadline is not None and time.monotonic() > deadline:
-                raise Deferred("Output validation time budget reached; defer")
-            record = json.loads(line)
-            require(record["path"] not in seen, "Duplicate bundle member")
-            seen.add(record["path"])
-            member = safe(base, base / record["path"])
-            require(member.is_file(), "Bundle member is not a file")
-            require(digest_file(member, deadline) == record["sha256"], "Bundle member changed")
-    required = {"content.md", "blocks.jsonl", "chunks.json", "chunks.jsonl", "feature-inventory.jsonl", "result.json"}
-    if manifest.get("source_extension") == ".xlsx":
+def load_catalog(activity, *, preparing=False):
+    current = safe(activity, activity / "CURRENT.json", False)
+    if current.exists():
+        ref = read(current)
+        file = safe(activity, activity / ref["manifest"])
+        require(digest_file(file) == ref["sha256"], "Catalog integrity check failed")
+    else:
+        folders = list(safe(activity, activity / "ai/catalogs").iterdir())
+        require(preparing and len(folders) == 1, "Missing current catalog pointer")
+        file = safe(activity, folders[0] / "manifest.json")
+    data = read(file)
+    require(
+        type(data.get("sources")) == dict and all(type(x) == dict for x in data["sources"].values()),
+        "Invalid catalog entries",
+    )
+    require(
+        digest_file(safe(activity, file.parent / "FILES.md")) == data["index_sha256"], "Catalog index edited"
+    )
+    if not current.exists():
+        require(
+            data["counter"] == 1 and not data["sources"] and not any((activity / "ai/sources").iterdir()),
+            "Cannot recover populated catalog",
+        )
+        atomic(
+            current, dict(schema=1, manifest=file.relative_to(activity).as_posix(), sha256=digest_file(file))
+        )
+    return data
+
+
+def validate_bundle_members(folder, manifest, deadline):
+    index = safe(folder, folder / "files.jsonl")
+    require(digest_file(index, deadline) == manifest["files_index_sha256"], "File inventory changed")
+    members = set()
+    with index.open(encoding="utf8") as stream:
+        for row in stream:
+            data = json.loads(row)
+            name = data["path"]
+            require(name not in members, "Duplicate file")
+            require(digest_file(safe(folder, folder / name), deadline) == data["sha256"], "File changed")
+            members.add(name)
+    required = {
+        "content.md",
+        "blocks.jsonl",
+        "chunks.json",
+        "chunks.jsonl",
+        "feature-inventory.jsonl",
+        "result.json",
+    }
+    if manifest["source_extension"] == ".xlsx":
         required.add("cells.jsonl")
-    require(required.issubset(seen), "Missing mandatory bundle members")
-    summary = read(base / "chunks.json")
-    require(32 <= summary["ceiling_tokens"] <= 200_000, "Invalid chunk token ceiling")
-    require(summary["chunk_count"], "Missing text chunks")
+    require(required <= members, "Missing required content")
+    summary = read(folder / "chunks.json")
+    require(32 <= summary["ceiling_tokens"] <= 200000, "Invalid part budget")
     count = 0
-    with (base / "chunks.jsonl").open(encoding="utf-8") as index:
-        for line in index:
-            chunk = json.loads(line)
-            count += 1
-            require(chunk["path"] in seen, "Missing chunk member")
-            require(0 < chunk["tokens"] <= summary["ceiling_tokens"], "Invalid recorded chunk token count")
-    require(count == summary["chunk_count"], "Chunk count mismatch")
+    with (folder / "chunks.jsonl").open(encoding="utf8") as stream:
+        for count, row in enumerate(stream, 1):
+            part = json.loads(row)
+            require(
+                part["path"] in members and 0 < part["tokens"] <= summary["ceiling_tokens"], "Invalid part"
+            )
+    require(count and count == summary["chunk_count"], "Missing part")
 
 
-def bundle_ok(activity, entry, deadline=None):
-    if not entry.get("bundle"):
-        return False
+def bundle_ok(a, item, deadline=None):
     try:
-        base = safe(activity, Path(activity) / entry["bundle"])
-        manifest_path = base / "manifest.json"
-        if digest_file(manifest_path, deadline) != entry["bundle_manifest_sha256"]:
-            return False
-        manifest = read(manifest_path)
-        validate_bundle_members(base, manifest, deadline)
-        return all(manifest[key] == entry[key] for key in ("profile", "revision")) and manifest["source_sha256"] == entry["sha256"]
+        folder = safe(a, a / item["bundle"])
+        manifest = safe(folder, folder / "manifest.json")
+        require(digest_file(manifest, deadline) == item["bundle_manifest_sha256"], "Manifest changed")
+        record = read(manifest)
+        validate_bundle_members(folder, record, deadline)
+        require(read(folder / "result.json") == record["result"], "Conversion status mismatch")
+        return (record["profile"], record["source_sha256"], record["revision"]) == identity(item)
     except TimeoutError as exc:
-        raise Deferred(str(exc)) from exc
-    except Deferred:
-        raise
-    except (OSError, ValueError, KeyError, TypeError, NonReady):
+        raise Deferred("Validation timed out") from exc
+    except (KeyError, TypeError, ValueError, OSError, NonReady):
         return False
 
 
-
-
-def _runtime_identity(path, expected):
-    for component in (path, *path.parents):
-        require(component_allowed(component, include_ancestors=True), "Installed runtime path contains an alias or unsupported reparse location; run deliberate setup again")
-    require(path.is_file() and path.stat().st_nlink == 1, "Installed runtime file unavailable or aliased")
-    require(digest_file(path) == expected, "Installed runtime file identity changed: " + str(path))
-
-
-def validated_runtime_settings():
-    import sys
-    root = Path(__file__).resolve().parents[2]
-    pointer = safe(root, root / "runtime.json", False)
-    if not pointer.exists():
-        return {"asset_root": root, "python": Path(sys.executable), "model_root": root / "models",
-                "renderer": root / "tools/LibreOffice/program/soffice.com"}
-    message = 'Invalid installed runtime pointer; run deliberate setup again'
-    try:
-        value = read(pointer)
-    except (ValueError, TypeError) as error:
-        raise NonReady(message) from error
-    require(isinstance(value, dict), message)
-    fields = ('asset_root', 'python', 'model_root', 'renderer', 'python_sha256',
-              'model_manifest_sha256', 'renderer_sha256')
-    require(set(fields).issubset(value), message)
-    require(all(isinstance(value[key], str) for key in fields), message)
-    require(type(value.get("schema")) is int, "Unsupported runtime pointer")
-    require(value.get("schema") == 1, "Unsupported runtime pointer")
-    result = {key: Path(value[key]) for key in ("asset_root", "python", "model_root", "renderer")}
-    require(all(path.is_absolute() and ".." not in path.parts for path in result.values()), "Invalid installed runtime path")
-    assets = result["asset_root"]
-    expected_python = assets / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
-    require(result["python"] == expected_python, "Installed interpreter escapes runtime root")
-    require(result["model_root"] == assets / "models", "Installed model root mismatch")
-
-    _runtime_identity(result["python"], value["python_sha256"])
-    _runtime_identity(result["model_root"] / "MANIFEST.json", value["model_manifest_sha256"])
-    _runtime_identity(result["renderer"], value["renderer_sha256"])
-    return result
+def identity(row):
+    return row["profile"], row["sha256"], row["revision"]

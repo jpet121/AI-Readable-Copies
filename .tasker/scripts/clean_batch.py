@@ -1,239 +1,155 @@
-"""Clear retained ordinary-batch data after the owner empties Input and Output."""
-from pathlib import Path
-from contextlib import ExitStack
-from datetime import datetime, timezone
+"""Remove only a separately confirmed completed batch."""
+
 import argparse
-import re
-from contextvars import ContextVar
+import json
+import shutil
 import sys
+import time
+from contextlib import ExitStack
 
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-import human_folders as human
-from copies.store import NonReady, atomic, lock, read, require, safe, signature, stamp
+from human_folders import LIBRARY, ROOT, core, internal, run_lock, state
 
-LOCKS = ('conversion.lock', 'publication.lock', 'approval.lock')
-TARGETS = ('activities/easy-button-library', '.runtime/human/staging',
-           '.runtime/human/retired-split-cache', 'build/human-history',
-           '.runtime/human/checkpoint.json', '.runtime/human/state.json')
-PENDING = '.runtime/human/cleanup.pending.json'
+from copies.store import (
+    NonReady,
+    atomic,
+    digest_file,
+    lock,
+    read,
+    require,
+    safe,
+    signature,
+    stamp,
+)
+
+PENDING = ".runtime/human/cleanup.pending.json"
+TARGETS = (
+    LIBRARY,
+    "build/human-history",
+    ".runtime/human/staging",
+    ".runtime/human/retired-split-cache",
+    ".runtime/human/checkpoint.json",
+    ".runtime/human/state.json",
+)
+LOCKS = ["conversion.lock", "approval.lock", "publication.lock"]
 
 
-def empty_public_folders(root):
-    for name in ('Input', 'Output'):
-        folder = safe(root, Path(root) / name, False)
-        require(not folder.exists() or folder.is_dir(), name + ' must be a folder.')
-        require(not folder.exists() or not any(folder.iterdir()),
-                'Empty ' + name + ' manually after saving your files, then run Clean Batch again.')
+def check(root):
+    core.validate_location(root)
+    for name in ("Input", "Output"):
+        folder = safe(root, root / name, False)
+        require(
+            not folder.exists() or folder.is_dir() and not any(folder.iterdir()),
+            "Empty " + name + " after saving your files.",
+        )
+    require(not state(root).get("pending"), "Output publication is unfinished")
+    a = safe(root, internal(root, LIBRARY), False)
+    if safe(root, a / "activity.json", False).exists():
+        modes = core.config(a)["modes"]
+        require(not modes["watch"] and not modes["schedule"], "Disable activity watch and schedule first")
+    elif a.exists():
+        require(internal(root, PENDING).is_file(), "Cannot verify activity configuration")
+    return a
 
 
-def tree(root, target):
-    entries, stack = [], [target]
-    activity_runtime = human.internal(root, 'activities/easy-button-library/.runtime')
-    while stack:
-        path = safe(root, stack.pop())
-        if path.parent == activity_runtime and path.name in LOCKS:
-            continue
-        info = path.stat()
-        relative = path.relative_to(root).as_posix()
-        if path.is_dir():
-            entries.append([relative, 'directory', info.st_dev, info.st_ino])
-            stack.extend(sorted(path.iterdir(), reverse=True))
-        else:
-            require(path.is_file(), 'Unsupported cleanup entry: ' + str(path))
-            entries.append([relative, 'file', *stamp(path)])
-    return entries
+def measure(root, folder):
+    entries = {}
+    total = 0
+    for member in sorted(folder.rglob("*")) if folder.is_dir() else [folder]:
+        safe(root, member)
+        if member.is_file():
+            entries[str(member.relative_to(root))] = [stamp(member), digest_file(member)]
+            total += member.stat().st_size
+    return dict(bytes=total, files=len(entries), digest=signature(entries))
 
 
 def preview(root):
-    root = Path(root).absolute()
-    human.core.validate_location(root)
-    empty_public_folders(root)
-    program = human.internal(root)
-    require(not (program / '.installing').exists(), 'Update in progress; retry after installation.')
-    state_path = safe(root, human.internal(root, '.runtime/human/state.json'), False)
-    saved = read(state_path) if state_path.exists() else {}
-    require(not saved.get('pending'), 'An output publication is unfinished. Recover it before cleaning.')
-    targets = [safe(root, program / relative, False) for relative in TARGETS]
-    human_runtime = safe(root, program / '.runtime/human', False)
-    if human_runtime.exists():
-        targets += [p for p in human_runtime.iterdir() if re.fullmatch(
-            r'(?:summary-[a-f0-9]{32}|state\.json\.[a-f0-9]{32})\.tmp', p.name)]
-    return _cleanup_plan(root, targets)
+    base = internal(root)
+    a = check(root)
+    require(not any((a / ".runtime" / n).exists() for n in LOCKS), "Active/busy conversion or publication")
+    items = {}
+    for name in TARGETS:
+        path = safe(base, base / name, False)
+        if path.exists():
+            items[name] = measure(base, path)
+    marker = safe(base, base / PENDING, False)
+    pending = read(marker, missing=None)
+    return dict(
+        targets=list(items),
+        files=sum(v["files"] for v in items.values()),
+        bytes=sum(v["bytes"] for v in items.values()),
+        items=items,
+        token=signature([str(base.resolve()), items, pending]),
+    )
 
 
-def _cleanup_plan(root, targets):
-    snapshots = [tree(root, p) for p in targets if p.exists()]
-    paths = [entries[0][0] for entries in snapshots]
-    files = [entry for entries in snapshots for entry in entries if entry[1] == 'file']
-    return {'targets': paths, 'snapshots': dict(zip(paths, snapshots)), 'files': len(files), 'bytes': sum(entry[4] for entry in files),
-            'token': signature([str(root), snapshots])}
-
-
-def describe(plan):
-    print('Clean completed batch: ' + str(plan['files']) + ' retained files, '
-          + f"{plan['bytes'] / 1_000_000:.2f} MB.", flush=True)
-    print('Removes the retained library, saved progress, staging, and batch history.', flush=True)
-    print('Input and Output must be empty. App files and AI-Readable Media stay intact.', flush=True)
-
-
-def engine_locks(root, stack, owned):
-    activity = safe(root, human.internal(root, 'activities/easy-button-library'), False)
-    if not activity.exists():
-        return
-    config = safe(root, activity / 'activity.json', False)
-    require(config.exists() or human.internal(root, PENDING).exists(), 'Unrecognized activity; preserve it for review.')
-    if config.exists():
-        modes = read(config)['modes']
-        require(not modes['watch'] and not modes['schedule'], 'Disable activity watch/schedule before cleaning.')
-    for name in LOCKS:
-        path = safe(root, activity / '.runtime' / name, False)
-        stack.enter_context(lock(path, timeout=0, cleanup=True))
-        owned[path] = stamp(path)
-
-
-class ApprovedRemoval:
-    """Keep the one-path removal interface scoped to the confirmed inventory."""
-    scope = ContextVar('cleanup_scope')
-
-    def rmtree(self, target):
-        root, entries, owned = self.scope.get()
-        require(root / entries[0][0] == target, 'Unexpected cleanup target.')
-        for relative, kind, *expected in reversed(entries):
-            path = safe(root, root / relative)
-            if kind == 'file':
-                require(stamp(path) == expected, 'Changed file during cleanup.')
-                path.unlink()
-                continue
-            require(stamp(path)[:2] == expected, 'Changed directory during cleanup.')
-            for marker, identity in owned.items():
-                if marker.parent == path:
-                    require(stamp(safe(root, marker)) == identity, 'Changed lock.')
-                    marker.unlink()
-            path.rmdir()
-
-
-shutil = ApprovedRemoval()
-
-
-def validate_paths(root, paths, message):
-    prefix = human.internal(root).relative_to(root)
-    allowed = {(prefix / name).as_posix() for name in TARGETS}
-    runtime = (prefix / '.runtime/human').as_posix()
-    for name in paths:
-        require(type(name) is str and (name in allowed or re.fullmatch(
-            re.escape(runtime) + r'/(?:summary-[a-f0-9]{32}|state\.json\.[a-f0-9]{32})\.tmp', name)), message)
-    require(len(set(paths)) == len(paths), message)
-
-
-def recover_record(root, marker, *, partial=False):
-    saved = read(marker)
-    message = 'Incomplete or invalid cleanup record. Review it before retrying.'
-    require(type(saved) is dict and type(saved.get('schema')) is int and saved['schema'] == 1, message)
-    paths = saved.get('targets')
-    require(type(paths) is list and paths, message)
-    deleted = saved.get("deleted")
-    require(type(deleted) is list and deleted == paths[:len(deleted)], message)
-    require(partial or len(deleted) >= len(paths) - 1, message)
-    require(all(type(saved.get(k)) is int and saved[k] >= 0 for k in ('files', 'bytes')), message)
-    validate_paths(root, paths, message)
-    return saved
-
-
-def cleanup_progress(root, marker, plan):
-    progress = {'schema': 1, 'started_utc': datetime.now(timezone.utc).isoformat(),
-                'targets': plan['targets'], 'deleted': [], 'files': plan['files'], 'bytes': plan['bytes']}
-    fingerprints = [signature(plan['snapshots'][name]) for name in plan['targets']]
-    progress['fingerprints'] = fingerprints
-    if marker.exists():
-        prior = recover_record(root, marker, partial=True)
-        offset = len(prior['deleted'])
-        previous = prior.get('fingerprints', [])
-        if (prior['targets'][offset:] == plan['targets']
-                and isinstance(previous, list) and previous[offset:] == fingerprints
-                and all(prior[key] >= plan[key] for key in ('files', 'bytes'))):
-            return prior
-    return progress
-
-
-def remove_targets(root, plan, owned):
-    marker = safe(root, human.internal(root, PENDING), False)
-    if not plan['targets']:
-        saved = recover_record(root, marker)
-        return finish_receipt(root, marker, saved)
-    progress = cleanup_progress(root, marker, plan)
-    atomic(marker, progress)
-    for relative in plan['targets']:
-        empty_public_folders(root)
-        target = safe(root, Path(root) / relative)
-        require(tree(root, target) == plan['snapshots'][relative],
-                'Batch changed during cleanup. Review remaining data before retrying.')
-        if target.is_dir():
-            token = shutil.scope.set((root, plan['snapshots'][relative], owned))
-            try:
-                shutil.rmtree(target)
-            finally:
-                shutil.scope.reset(token)
-        else:
-            target.unlink()
-        progress['deleted'].append(relative)
-        atomic(marker, progress)
-    return finish_receipt(root, marker, progress)
-
-
-def finish_receipt(root, marker, progress):
-    receipt = {'schema': 1, 'completed_utc': datetime.now(timezone.utc).isoformat(),
-               'removed_targets': progress['deleted'], 'files': progress['files'], 'bytes': progress['bytes']}
-    if progress['deleted'] != progress['targets']:
-        receipt['absent_on_retry'] = progress['targets'][len(progress['deleted']):]
-    atomic(human.internal(root, '.runtime/human/last-cleanup.json'), receipt)
-    safe(root, marker).unlink()
-    return receipt
-
-
-def cleanup(root, *, confirmation=None, ask=None):
-    root = Path(root).absolute()
-    initial = preview(root)
-    if not initial['targets'] and not human.internal(root, PENDING).exists():
-        print('Nothing to clean. This app is ready for the next batch.', flush=True)
-        return {'files': 0, 'bytes': 0}
-    safe(root, human.internal(root, '.runtime/human'), False).mkdir(parents=True, exist_ok=True)
-    with ExitStack() as stack:
-        stack.enter_context(human.run_lock(root))
-        owned = {}
-        engine_locks(root, stack, owned)
+def cleanup(root, confirmation=None, ask=None):
+    require(not internal(root, ".installing").exists(), "Update in progress")
+    with run_lock(root):
+        base = internal(root)
+        marker = safe(base, base / PENDING, False)
         plan = preview(root)
-        describe(plan)
-        if ask is not None:
-            answer = ask('After saving anything you need, type CLEAN to permanently clear this batch: ')
-            require(answer.strip() == 'CLEAN', 'Cleanup canceled; no batch data was deleted.')
-        else:
-            require(confirmation == plan['token'], 'Preview this batch, then provide its exact confirmation token.')
-        require(preview(root) == plan, 'Batch changed during confirmation; preview again.')
-        result = remove_targets(root, plan, owned)
-    print('Batch cleaned. Add new files to Input when you are ready.', flush=True)
-    return result
+        old = read(marker, missing=None)
+        if not plan["targets"] and old is None:
+            print("Nothing to clean")
+            return dict(files=0, bytes=0, removed_targets=[])
+        if ask:
+            prompt = f"Permanently remove {plan['files']} retained files ({plan['bytes']} bytes) and saved progress? Type CLEAN: "
+            require(ask(prompt).strip() == "CLEAN", "Cleanup canceled")
+            confirmation = plan["token"]
+        require(
+            plan["token"] == confirmation == preview(root)["token"],
+            "Review the current batch for exact confirmation",
+        )
+        total = plan
+        if old and all(old["items"].get(k) == v for k, v in plan["items"].items()):
+            total = old
+        mark(root, marker, total)
+        for key in plan["targets"]:
+            check(root)
+            target = safe(base, base / key)
+            require(measure(base, target) == plan["items"][key], "Batch changed. Review again.")
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
+        receipt = dict(
+            removed_targets=total["targets"],
+            files=total["files"],
+            bytes=total["bytes"],
+            completed=time.time(),
+        )
+        atomic(base / ".runtime/human/last-cleanup.json", receipt)
+        marker.unlink()
+        print("Batch cleaned")
+        return receipt
+
+
+def mark(root, marker, total):
+    activity = check(root)
+    with ExitStack() as stack:
+        if (activity / ".runtime").exists():
+            for name in LOCKS:
+                stack.enter_context(lock(activity / ".runtime" / name, timeout=0, cleanup=True))
+        atomic(marker, total)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument('--interactive', action='store_true')
-    mode.add_argument('--confirm')
-    parser.add_argument('--preview', action='store_true')
-    args = parser.parse_args()
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--interactive", action="store_true")
+    action.add_argument("--confirm")
+    action.add_argument("--preview", action="store_true")
+    flags = parser.parse_args()
     try:
-        if args.preview or not (args.interactive or args.confirm):
-            plan = preview(human.ROOT)
-            describe(plan)
-            print('Confirmation: ' + plan['token'])
+        if flags.preview:
+            print(json.dumps(preview(ROOT)))
         else:
-            cleanup(human.ROOT, confirmation=args.confirm, ask=input if args.interactive else None)
+            cleanup(ROOT, flags.confirm, input if flags.interactive else None)
         return 0
-    except (NonReady, OSError, ValueError, KeyError, TypeError, EOFError) as error:
-        print('NEEDS ATTENTION: ' + str(error), flush=True)
+    except (OSError, NonReady, ValueError) as error:
+        print(error)
         return 10
 
 
-if __name__ == '__main__':
-    raise SystemExit(main())
+if __name__ == "__main__":
+    sys.exit(main())
