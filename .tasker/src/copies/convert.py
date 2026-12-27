@@ -154,9 +154,11 @@ def relocate_pdf_images(value, markdown_path, stage):
         uri = urlsplit(match[2])
         require(uri.scheme in ("file", "") and uri.netloc in ("", "localhost"), "Nonlocal asset")
         path = Path(url2pathname(uri.path)) if uri.scheme else markdown_path.parent / unquote(uri.path)
-        actual = safe(stage / "assets", path.resolve())
+        # Windows may expand a short temporary path when resolving the image URI.
+        assets = safe(stage, stage / "assets").resolve()
+        actual = safe(assets, path.resolve())
         require(actual.is_file(), "Invalid asset")
-        return match[1] + "../assets/" + quote(actual.relative_to(stage / "assets").as_posix()) + ")"
+        return match[1] + "../assets/" + quote(actual.relative_to(assets).as_posix()) + ")"
 
     return re.sub(r"(!\[[^\]]*\]\()([^)]+)\)", relocate, value)
 
