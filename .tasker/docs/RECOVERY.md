@@ -13,3 +13,8 @@ Run Convert after correcting the reported cause. A saved previous export may bel
 For an advanced activity, check lock-status first. Confirm recovery only for an identified, dead local process.
 Use resolve-conflict to preview preserving an edited generation and creating a new one. Only the owner can confirm.
 Keep all prior versions. Never use an old result as evidence of current readiness.
+
+During conversion, keep the numbered updates in .tasker/.runtime/human/updates with state.json.
+Convert replays these updates on restart. It refreshes the summary at batch end or on a handled interruption.
+If a folder occupies the Conversion Summary.md path, move the folder intact to a safe location outside Output.
+Run Convert again with the original input to generate a distinct export label. Keep any edits in the moved folder.

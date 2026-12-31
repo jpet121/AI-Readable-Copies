@@ -66,6 +66,20 @@ def hidden(node):
             yield prop.getparent().getparent()
 
 
+def slide_text(paragraph):
+    parts = []
+    for item in paragraph.iter():
+        if item.tag == tag("a", "t"):
+            parts.append(item.text or "")
+        elif item.tag == tag("a", "br"):
+            parts.append("\n")
+    return "".join(parts)
+
+
+def table_text(value):
+    return value.replace("|", r"\|").replace("\n", "<br>")
+
+
 def slide_content(z, name, sink, loc, notes=False):
     node = xml(z, name)
     refs = relationships(z, name)
@@ -79,18 +93,30 @@ def slide_content(z, name, sink, loc, notes=False):
             sink.event(loc, "notes-placeholder", "excluded", "Slide or footer placeholder")
     if notes and node.find(".//c:chart", NS) is not None:
         sink.event(loc, "visual-render", "unsupported", "See original note chart")
-    for table in list(node.iter(tag("a", "tbl"))):
-        for number, row in enumerate(table.findall("a:tr", NS), 1):
+    kind = "notes" if notes else "slide"
+    links = pictures(z, node, refs, sink, loc)
+    if links or node.find(".//a:tbl", NS) is not None or node.find(".//a:t", NS) is not None:
+        sink.emit(loc, f"\n## {loc}\n", kind)
+        slide_blocks(node, sink, loc, kind)
+        if links:
+            sink.emit(loc, links + "\n", kind)
+
+
+def slide_blocks(node, sink, loc, kind):
+    walk = ET.iterwalk(node, events=("start",), tag=(tag("a", "p"), tag("a", "tbl")))
+    for _, block in walk:
+        walk.skip_subtree()
+        if block.tag == tag("a", "p"):
+            content = slide_text(block)
+            if content:
+                sink.emit(loc, content + "\n", kind)
+            continue
+        for number, row in enumerate(block.findall("a:tr", NS), 1):
             cells = [
-                "".join(t.text or "" for t in cell.iter(tag("a", "t"))) for cell in row.findall("a:tc", NS)
+                table_text("\n".join(slide_text(p) for p in cell.iter(tag("a", "p"))))
+                for cell in row.findall("a:tc", NS)
             ]
             sink.emit(f"{loc} row {number}", " | ".join(cells) + "\n", "table_row")
-        table.getparent().remove(table)
-    paragraphs = ["".join(t.text or "" for t in p.iter(tag("a", "t"))) for p in node.iter(tag("a", "p"))]
-    content = "\n".join(filter(None, paragraphs))
-    links = pictures(z, node, refs, sink, loc)
-    if content or links:
-        sink.emit(loc, f"\n## {loc}\n{content}\n{links}\n", "notes" if notes else "slide")
 
 
 def presentation(z, sink):
@@ -249,7 +275,9 @@ def word_text(block, lists, sink, loc):
                 chars.append(child.text or "")
             elif child.tag == tag("w", "tab"):
                 chars.append("\t")
-            elif child.tag == tag("w", "br"):
+            elif child.tag == tag("w", "p") and chars:
+                chars.append("\n")
+            elif child.tag in (tag("w", "br"), tag("w", "cr")):
                 chars.append("\n")
             elif child.tag in (tag("w", "footnoteReference"), tag("w", "endnoteReference")):
                 chars.append(" [note " + child.get(tag("w", "id"), "?") + "]")
@@ -258,7 +286,7 @@ def word_text(block, lists, sink, loc):
     if block.tag == tag("w", "tbl"):
         lines = []
         for row in block.findall("w:tr", NS):
-            cells = [text(c).replace("|", r"\|") for c in row.findall("w:tc", NS)]
+            cells = [table_text(text(c)) for c in row.findall("w:tc", NS)]
             lines.append("| " + " | ".join(cells) + " |")
             if len(lines) == 1:
                 lines.append("|" + "---|" * len(cells))
@@ -313,7 +341,8 @@ def strings(z, db):
 
 
 def rich_text(node):
-    return "".join(t.text or "" for t in node.iter(tag("s", "t")))
+    return "".join(t.text or "" for t in node.iter(tag("s", "t"))
+                   if t.getparent().tag != tag("s", "rPh"))
 
 
 def workbook(z, sink):

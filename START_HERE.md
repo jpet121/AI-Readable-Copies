@@ -1,13 +1,13 @@
 # Convert a local batch
 
 Use a new, nonsynced folder with a short path. Keep your existing installation and its data separate.
-Complete [setup](.tasker/docs/SETUP.md) before using the buttons.
+Complete [setup](.tasker/docs/SETUP.md). Run Convert once to create `Input` and `Output`.
 
 1. Copy a PDF, DOCX, XLSX or PPTX file directly into Input. Close the source application.
 2. On Windows, open **Convert.cmd**. On Debian, run `./Convert.sh`.
-3. Read **Output/Conversion Summary.md**. Open each Read link. For a long document, read the numbered parts in order.
+3. Read **Output/Conversion Summary.md**. Follow the **Read** links from left to right. Start with the unnumbered file, then open the numbered parts.
 4. Compare the copy with the original, especially tables, scans, diagrams and speaker notes. Check Conversion Notes and the content inventory for omissions.
-5. Save the whole output folder with its images and original. Workbook Cells.jsonl keeps the addresses, formulas, formats and recorded results. No formula is recalculated.
+5. Save the whole output folder with its images and original. For large spreadsheets, search `Workbook Cells.jsonl` by sheet name and cell address. It preserves formulas, formats and recorded values without recalculating them.
 
 To update a document, save the prior original and its output first. Reuse the same input name, then run Convert.
 If you edit an output, rename that folder before asking for a replacement. Keep personal notes outside generated files.
@@ -26,6 +26,7 @@ For previous versions, conflicts or locks, see [recovery](.tasker/docs/RECOVERY.
 ## Finish and clean up
 
 **Clean Batch permanently deletes retained snapshots, conversion progress and ordinary batch history.**
+
 Back up all your originals and entire exported folders outside this app. Verify those copies.
 Move the contents of Input and Output elsewhere yourself. Leave both directories empty.
 Close running activities. On Windows open **Clean Batch.cmd**. On Debian run `./"Clean Batch.sh"`.

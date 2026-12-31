@@ -28,6 +28,7 @@ TARGETS = (
     ".runtime/human/staging",
     ".runtime/human/retired-split-cache",
     ".runtime/human/checkpoint.json",
+    ".runtime/human/updates",
     ".runtime/human/state.json",
 )
 LOCKS = ["conversion.lock", "approval.lock", "publication.lock"]

@@ -1,26 +1,35 @@
 # AI-Readable Copies
 
-Create local Markdown copies from PDF, Word, Excel and PowerPoint files. Keep your source files together with their exported folders.
-Each folder includes conversion notes and a record of the source version.
+Local document conversion for Windows and Debian Linux. Turn PDF, DOCX, XLSX and PPTX files into Markdown with linked images and source references.
 
-Download the [source ZIP](https://github.com/jpet121/AI-Readable-Copies/archive/refs/heads/main.zip) and extract it to a short, local path.
-Keep the hidden `.tasker` folder. Install Python 3.12 and LibreOffice, then follow the setup guide below.
-Run Convert once to create `Input` and `Output`. Place copies of your files in `Input` and run Convert again.
-Open `Output/Conversion Summary.md` to review the results.
+## What it does
 
-- [Install the prerequisites](.tasker/docs/SETUP.md)
-- [Convert, update and retire a batch](START_HERE.md)
-- [Recover interrupted work](.tasker/docs/RECOVERY.md)
-- [Use the agent interface](.tasker/TASKER.md)
+Search a report in a text editor or give an AI assistant just the pages or cells it needs.
 
-This is a separate installation. Keep existing work and previous software intact.
-Use a short, local path. Windows path limits can affect large collections and deeply nested Office profiles.
-The converter uses English OCR, local models and a local Office renderer.
-A ready result means that the recorded extraction and integrity checks passed for the observed version.
-Always verify sensitive information and visually complex content against its source.
+When you review a figure, check its heading and units in the original. Each export includes conversion notes and a record of the source version.
 
-[MIT license](LICENSE)
+- Read scanned pages with local English OCR. Follow links to images and page views.
+- Find spreadsheet values by worksheet and cell address in `Workbook Cells.jsonl`. Formulas and recorded results stay separate.
+- Resume interrupted work from checkpoints. Unchanged inputs can reuse verified exports.
+- Process PDFs in sequence while Office files convert alongside them. Each PDF keeps separate pages, assets and limits.
+- PDFs share one offline Docling worker per run. It closes when the run ends. A failure or configuration change requires a fresh worker.
 
-## PDF batches
+## Quick start
 
-During one conversion, PDFs share one offline Docling pipeline. The app processes PDFs one at a time and can convert Office documents alongside them. Each PDF keeps separate pages, assets, checkpoints and limits. The worker closes when the run ends. A failed worker or changed processing configuration requires a fresh worker. An unchanged repeat reuses verified exports without starting Docling.
+Install Python 3.12 and LibreOffice. Download the [source ZIP](https://github.com/jpet121/AI-Readable-Copies/archive/refs/heads/main.zip) and extract it into a new, short local path. Keep the hidden `.tasker` folder. Follow [setup](.tasker/docs/SETUP.md) to download the required packages and models. Keep older installations separate.
+
+1. On Windows, open `Convert.cmd`. On Debian Linux, run `./Convert.sh`.
+2. The first run creates `Input` and `Output`. Place a copy of a closed document directly in `Input` and run Convert again.
+3. Open `Output/Conversion Summary.md`. Follow the **Read** links in order and check the conversion notes.
+
+## Check the result
+
+Compare a heading, number or table with the original. Keep the Input and Output folders together so relative links keep working.
+
+## Limitations
+
+A ready result means the recorded extraction and integrity checks passed for that version. Check scans, charts and important figures against the original. The converter does not recalculate formulas. Deep folders can exceed Windows path limits.
+
+## Guides and license
+
+[Batch updates and cleanup](START_HERE.md) · [Recovery](.tasker/docs/RECOVERY.md) · [Agent workflow](.tasker/TASKER.md) · [MIT license](LICENSE)

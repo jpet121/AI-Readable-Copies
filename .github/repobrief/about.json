@@ -1,0 +1,17 @@
+{
+  "description": "Local document conversion for Windows and Debian Linux. Turn PDF, DOCX, XLSX and PPTX files into Markdown with linked images and source references.",
+  "topics": [
+    "document-conversion",
+    "markdown",
+    "pdf",
+    "docx",
+    "xlsx",
+    "pptx",
+    "ocr",
+    "docling",
+    "batch-processing",
+    "spreadsheets",
+    "windows",
+    "linux"
+  ]
+}

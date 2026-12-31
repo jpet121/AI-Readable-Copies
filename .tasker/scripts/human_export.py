@@ -22,11 +22,12 @@ def clean_label(name):
     return title.encode("utf-16-le")[:200].decode("utf-16-le", "ignore").rstrip(" .")
 
 
-def allocate_label(title, used):
-    occupied = {s.casefold() for s in used}
+def allocate_label(title, used=(), *, occupied=None):
+    if occupied is None:
+        occupied = {s.casefold() for s in used}
     label = title
     number = 1
-    while label.casefold() in occupied:
+    while label.casefold() == "conversion summary.md" or label.casefold() in occupied:
         number += 1
         label = f"{title} ({number})"
     return label
@@ -57,9 +58,8 @@ class Export:
         self.images = {}
         self.body = hashlib.sha256()
         self.encoder = encoding()
-        self.text = ""
-        self.segments = []
         self.header = f"# {label}\n\n[Conversion Notes](Conversion%20Notes.md)\n\n"
+        self.reset_part()
         require(32 <= limit <= 200000, "Invalid token limit")
 
     def image(self, match):
@@ -95,8 +95,12 @@ class Export:
             sha256=digest_file(self.stage / file),
         )
         print(json.dumps(record), file=index)
+        self.reset_part()
+
+    def reset_part(self):
         self.text = ""
         self.segments = []
+        self.bytes_used = len(self.header.encode())
 
     def add(self, block, index):
         body = block["text"]
@@ -104,6 +108,8 @@ class Export:
         pos = 0
         while pos < len(body):
             end = min(pos + 8192, len(body))
+            if len(self.segments) >= 64 and self.bytes_used + len(body[pos:end].encode()) > self.limit:
+                self.commit(index)
             while end > pos and not self.fits(body[pos:end]):
                 end = (pos + end) // 2
             for match in re.finditer(r"!\[[^\n\]]*\]\([^)]+\)", body[pos:]):
@@ -126,17 +132,16 @@ class Export:
                     continued=pos > 0 or end < len(body),
                 )
             )
+            self.bytes_used += len(body[pos:end].encode())
             self.text += body[pos:end]
             pos = end
             if end < len(body):
                 self.commit(index)
 
     def fits(self, fragment):
-        candidate = self.header + self.text + fragment
-        return (
-            len(candidate.encode()) <= self.limit
-            or len(self.encoder.encode_ordinary(candidate)) <= self.limit
-        )
+        if self.bytes_used + len(fragment.encode()) <= self.limit:
+            return True
+        return len(self.encoder.encode_ordinary(self.header + self.text + fragment)) <= self.limit
 
     def transform(self):
         details = self.stage / "Details"

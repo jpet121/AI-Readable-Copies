@@ -50,15 +50,65 @@ def dirs(root):
         safe(root, path, False).mkdir(parents=True, exist_ok=True)
 
 
+class Ledger(dict):
+    """Only the batch writer uses incremental saves. Other callers save snapshots."""
+    incremental = False
+    sequence = 0
+
+
+def updates(root):
+    return safe(root, internal(root, ".runtime/human/updates"), False)
+
+
+def entries(root):
+    folder = updates(root)
+    if folder.exists():
+        for path in sorted(folder.iterdir()):
+            if len(path.stem) == 20 and path.stem.isdecimal() and path.suffix == ".json":
+                yield int(path.stem), path
+
+
 def state(root):
-    return read(
+    result = Ledger(read(
         safe(root, internal(root, ".runtime/human/state.json"), False),
         missing=dict(schema=1, consents={}, books={}, pending=None),
-    )
+    ))
+    result.sequence = result.get("compacted", 0)
+    for number, path in entries(root):
+        if number <= result.get("compacted", 0):
+            continue
+        require(number == result.sequence + 1, "Missing batch update")
+        change = read(safe(root, path))
+        result["pending"] = change["pending"]
+        result["books"].update(change.get("books", {}))
+        result["consents"].update(change.get("consents", {}))
+        if "revoked" in change:
+            event = change["revoked"]
+            result["consents"].pop(event["source"])
+            result.setdefault("consent_history", []).append(event)
+        result.sequence = number
+    return result
 
 
 def save(root, value):
+    # Commit the watermark before pruning. Interrupted pruning is safe to repeat.
+    if isinstance(value, Ledger) and value.sequence:
+        value["compacted"] = value.sequence
     atomic(safe(root, internal(root, ".runtime/human/state.json"), False), value)
+    for number, path in entries(root):
+        if number <= value.get("compacted", 0):
+            safe(root, path).unlink()
+
+
+def persist(root, saved, **fields):
+    if not getattr(saved, "incremental", False):
+        save(root, saved)
+        return
+    number = saved.sequence + 1
+    path = safe(root, updates(root) / f"{number:020}.json", False)
+    require(not path.exists(), "Reload batch state before continuing")
+    atomic(path, dict(pending=saved["pending"], **fields))
+    saved.sequence = number
 
 
 @contextmanager
@@ -102,7 +152,7 @@ def revoke(root, saved, name):
     saved.setdefault("consent_history", []).append(
         dict(source=name, approval=previous, reason="Changed or unavailable", time=time.time())
     )
-    save(root, saved)
+    persist(root, saved, revoked=saved["consent_history"][-1])
 
 
 def reconcile(root, saved):
@@ -134,10 +184,11 @@ def discover_inputs(root, saved):
 def publish(root, saved, stage, record):
     base = internal(root)
     archive = Path("build/human-history") / record["label"] / uuid.uuid4().hex
+    require(not saved["pending"], "Recover pending publication first")
     saved["pending"] = dict(
         stage=stage.relative_to(base).as_posix(), record=record, archive=archive.as_posix()
     )
-    save(root, saved)
+    persist(root, saved)
     recover_publication(root, saved)
 
 
@@ -167,7 +218,11 @@ def recover_publication(root, saved):
     )
     saved["books"][name] = new
     saved["pending"] = None
-    save(root, saved)
+    try:
+        persist(root, saved, books={name: new})
+    except Exception:
+        saved["pending"] = pending
+        raise
 
 
 def summary(root, saved, problems=None):
@@ -312,14 +367,16 @@ def plan_source(root, saved, source, interactive, reserved):
         source, threshold, saved["consents"].get(source.name), input if interactive else None
     )
     saved["consents"][source.name] = consent
-    save(root, saved)
+    persist(root, saved, consents={source.name: consent})
     fp = core.fingerprint(source, time.monotonic() + 600)
     if consent.get("sha256", fp["sha256"]) != fp["sha256"] or fp["stat"] != consent["stat"]:
         revoke(root, saved, source.name)
         raise NonReady("Version changed. Approve again.")
     consent["sha256"] = fp["sha256"]
-    save(root, saved)
+    persist(root, saved, consents={source.name: consent})
     old = saved["books"].get(source.name)
+    if old and old["label"].casefold() == "conversion summary.md":
+        old = None
     if old and (root / "Output" / old["label"]).exists():
         require(
             export_matches(root, root / "Output" / old["label"], old), "Keep your edits and rename the output"
@@ -330,12 +387,11 @@ def plan_source(root, saved, source, interactive, reserved):
             and old["engine_profile"] == core.profile(settings)
         ):
             return old
-    used = [row["label"] for row in saved["books"].values()] + [p.name for p in (root / "Output").iterdir()]
-    label = old["label"] if old else allocate_label(clean_label(source.name), used + reserved)
+    label = old["label"] if old else allocate_label(clean_label(source.name), occupied=reserved)
     if not a.exists():
         core.init_activity(internal(root), a.name)
     dest = import_snapshot(a, source, label + source.suffix.lower(), fp)
-    reserved.append(label)
+    reserved.add(label.casefold())
     return Job(a, source, dest, fp, consent, label, stamp(dest), units(a, dest.name))
 
 
@@ -362,45 +418,57 @@ def process_inputs(root, *, interactive=False):
         )
         saved = state(root)
         recover_publication(root, saved)
+        for item in (root / "Output").iterdir():
+            if item.name.casefold() == "conversion summary.md" and item.is_dir():
+                raise NonReady(f"Move the conflicting folder {item} to a safe location and retry")
+        saved.incremental = True
         paths, errors = discover_inputs(root, saved)
-        with core.pdf_batch.scope(paths):
-            for group in batched(paths, 12):
-                jobs = {}
-                reserved = []
-                for source in group:
-                    print("Checking " + source.name, flush=True)
-                    try:
-                        jobs[source] = plan_source(root, saved, source, interactive, reserved)
-                    except (OSError, NonReady, ValueError, KeyError) as exc:
-                        errors.append(source.name + ": " + str(exc))
-                small = [
-                    job.dest.name
-                    for job in jobs.values()
-                    if isinstance(job, Job)
-                    and not job.consent.get("required")
-                    and job.fp["bytes"] <= 32 * 2**20
-                ]
-                results = core.batch_first_pass(internal(root, LIBRARY), small)
-                for source, job in jobs.items():
-                    try:
-                        record = complete(root, saved, job, results)
-                        if record["engine_status"] != "ready":
-                            errors.append(source.name + ": converted with notes")
-                    except (OSError, NonReady, ValueError, KeyError) as exc:
-                        errors.append(source.name + ": " + str(exc))
-                    summary(root, saved, errors)
-                    atomic(
-                        internal(root, ".runtime/human/checkpoint.json"),
-                        dict(last_input=source.name, problems=errors),
-                    )
-                if not jobs:
-                    summary(root, saved, errors)
-        if not paths:
-            summary(root, saved, errors)
+        try:
+            run_groups(root, saved, paths, errors, interactive)
+        except (OSError, NonReady, ValueError, KeyError, KeyboardInterrupt):
+            # Reload only committed changes, including any interrupted publication.
+            summary(root, state(root), errors + ["Batch interrupted. Retry to resume."])
+            raise
+        summary(root, saved, errors)
     for error in errors:
         print(error, flush=True)
     print("Open Output/Conversion Summary.md")
     return 10 if errors else 0
+
+
+def run_groups(root, saved, paths, errors, interactive):
+    reserved = {row["label"].casefold() for row in saved["books"].values()}
+    reserved.update(p.name.casefold() for p in (root / "Output").iterdir())
+    with core.pdf_batch.scope(paths):
+        for group in batched(paths, 12):
+            jobs = {}
+            for source in group:
+                print("Checking " + source.name, flush=True)
+                try:
+                    jobs[source] = plan_source(root, saved, source, interactive, reserved)
+                except (OSError, NonReady, ValueError, KeyError) as exc:
+                    errors.append(source.name + ": " + str(exc))
+            small = [
+                job.dest.name
+                for job in jobs.values()
+                if isinstance(job, Job)
+                and not job.consent.get("required")
+                and job.fp["bytes"] <= 32 * 2**20
+            ]
+            results = core.batch_first_pass(internal(root, LIBRARY), small)
+            for source, job in jobs.items():
+                try:
+                    record = complete(root, saved, job, results)
+                    if record["engine_status"] != "ready":
+                        errors.append(source.name + ": converted with notes")
+                except (OSError, NonReady, ValueError, KeyError) as exc:
+                    errors.append(source.name + ": " + str(exc))
+                    if saved["pending"]:
+                        raise
+                atomic(
+                    internal(root, ".runtime/human/checkpoint.json"),
+                    dict(last_input=source.name, problems=errors),
+                )
 
 
 def main():

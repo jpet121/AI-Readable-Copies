@@ -30,7 +30,9 @@ chmod +x Convert.sh "Clean Batch.sh"
 Add `--adopt --asset-root "/absolute/path/to/software"` to the setup command.
 The folder must already contain .venv, models/MANIFEST.json, the pinned models and the tokenizer.
 Setup verifies their identities. If verification fails, preserve the old installation and choose a fresh empty directory for new software.
-Use a new software directory on each installation. Keep software outside the app.
+Keep software outside the app. For a fresh installation, choose an empty directory.
+
+## Check the installation
 
 After setup, run Convert once to create Input and Output. Try a copy of a sample document before using a collection.
 A Git clone also includes eight synthetic examples in `.tasker/tests/fixtures`.

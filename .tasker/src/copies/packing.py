@@ -17,6 +17,10 @@ class PartBuffer:
         # One byte is an upper bound of one token. Only pay for exact BPE near the limit.
         if self.bytes_used + len(fragment.encode("utf8")) <= self.maximum:
             return True
+        # For dense records, close the part at the safe byte bound instead of
+        # re-encoding every earlier cell. flush() still checks exact token counts.
+        if len(self.parts) >= 64:
+            return False
         return self.count(self.header() + "".join(self.parts) + fragment) <= self.maximum
 
     def prefix(self, fragment):
